@@ -420,6 +420,10 @@ fn merge_split_paths(raw: Vec<PathBuf>) -> Vec<PathBuf> {
     out
 }
 
+/// Result of "compress and delete" when the job was cancelled at the end.
+const SOURCE_KEPT: &str = "Archive created. The original files were not deleted.";
+const DELETE_FAILED: &str = "Archive created, but the source was not deleted";
+
 enum OpResult {
     Extract(Result<OperationSummary, String>),
     Create(Result<OperationSummary, String>),
@@ -1424,12 +1428,9 @@ impl RustyRarApp {
             };
             // The source goes away only after the archive is complete.
             let res = match (res, to_delete) {
-                (Ok(sum), Some(paths)) => match Self::delete_sources(&paths) {
-                    Ok(()) => Ok(sum),
-                    Err(e) => Err(format!(
-                        "Archive created, but the source was not deleted: {e}"
-                    )),
-                },
+                (Ok(sum), Some(paths)) => {
+                    Self::delete_sources(&paths, &cancel, lang).map(|()| sum)
+                }
                 (other, _) => other,
             };
             let mut s = shared.lock().unwrap();
@@ -1460,7 +1461,11 @@ impl RustyRarApp {
     }
 
     /// Removes the source files and folders of a finished "compress and delete" job.
-    fn delete_sources(inputs: &[PathBuf]) -> Result<(), String> {
+    /// A job that is cancelled by then keeps them all.
+    fn delete_sources(inputs: &[PathBuf], cancel: &CancelToken, lang: Language) -> Result<(), String> {
+        if cancel.is_cancelled() {
+            return Err(i18n::tr(lang, SOURCE_KEPT).to_owned());
+        }
         for p in inputs {
             let res = if p.is_dir() {
                 std::fs::remove_dir_all(p)
@@ -1468,7 +1473,10 @@ impl RustyRarApp {
                 std::fs::remove_file(p)
             };
             if let Err(e) = res {
-                return Err(format!("{}: {e}", p.display()));
+                return Err(format!(
+                    "{DELETE_FAILED}: {}: {e}",
+                    p.display()
+                ));
             }
         }
         Ok(())
@@ -1547,7 +1555,12 @@ impl RustyRarApp {
                 OpResult::Extract(Err(_)) | OpResult::Create(Err(_)) | OpResult::Test(Err(_))
                     if self.cancel.is_cancelled() =>
                 {
-                    let msg = i18n::tr(self.language, "Operation cancelled").to_owned();
+                    // A cancel can arrive when the archive is already complete.
+                    let kept = i18n::tr(self.language, SOURCE_KEPT);
+                    let msg = match res {
+                        OpResult::Create(Err(e)) if e == kept || e.starts_with(DELETE_FAILED) => e,
+                        _ => i18n::tr(self.language, "Operation cancelled").to_owned(),
+                    };
                     self.shared.lock().unwrap().status = msg.clone();
                     self.toast = Some(msg);
                     self.last_error = None;
@@ -1580,7 +1593,7 @@ impl RustyRarApp {
                             &fmt_bytes(sum.bytes_processed),
                         ],
                     ));
-                    self.show_create = false;
+                    self.close_create();
                     self.open_archive(sum.output_path);
                 }
                 OpResult::Create(Err(e)) => self.last_error = Some(e),
@@ -1685,7 +1698,7 @@ impl RustyRarApp {
         let lang = self.language;
         let asking = self.password_prompt.is_some();
         let cancelled = self.cancel.is_cancelled();
-        let failed = had_error && !asking && !cancelled;
+        let failed = had_error && !asking && (!cancelled || status.starts_with(DELETE_FAILED));
         let paused = busy && self.cancel.is_paused();
 
         // Close by itself after a success. On an error or a cancel the window stays open,
@@ -1720,6 +1733,12 @@ impl RustyRarApp {
             LaunchMode::QuickTest { archive } => (archive, None, "RustyRAR — Testing"),
             LaunchMode::Normal(_) | LaunchMode::AddToArchive { .. } => return,
         };
+        // Rar.exe writes .rar archives on its own and cannot be paused from here. A job that deletes
+        // the source cannot be paused either: a file changed during the pause would be deleted
+        // without its changes being in the archive.
+        let can_pause = !matches!(&self.mode, LaunchMode::QuickCreate { output, delete_source, .. }
+            if *delete_source
+                || rustyrar_core::detect_by_extension(output).is_ok_and(|f| f == ArchiveFormat::Rar));
         let archive_name = archive.file_name().unwrap_or_default().to_string_lossy().into_owned();
         let frac = if done && !had_error { 1.0 } else { (pct / 100.0).clamp(0.0, 1.0) };
         let heading = i18n::tr(lang, if asking { "Password required" } else { heading });
@@ -1779,7 +1798,7 @@ impl RustyRarApp {
                         self.cancel.cancel();
                     }
                     let label = i18n::tr(lang, if paused { "Resume" } else { "Pause" });
-                    if mica::button(&mut ui, &p, label, None, Kind::Primary, true, W).clicked() {
+                    if mica::button(&mut ui, &p, label, None, Kind::Primary, can_pause, W).clicked() {
                         self.cancel.set_paused(!paused);
                     }
                 } else {
@@ -2964,7 +2983,9 @@ impl RustyRarApp {
                 create |= mica::button(ui, p, title, None, Kind::Primary, ready, 140.0).clicked();
             });
         });
-        self.show_create = open && !cancel;
+        if !open || cancel {
+            self.close_create();
+        }
         if create {
             self.ask_output_and_create();
         }
@@ -3029,6 +3050,12 @@ impl RustyRarApp {
         }
     }
 
+    /// The dialog keeps the password, so it must open hidden the next time.
+    fn close_create(&mut self) {
+        self.show_create = false;
+        self.create_show_password = false;
+    }
+
     fn ask_output_and_create(&mut self) {
         let ext = self.create_format.extension();
         let stem = self
@@ -3042,7 +3069,7 @@ impl RustyRarApp {
             let pw = (!self.create_password.is_empty()).then(|| self.create_password.clone());
             let inputs = self.create_inputs.clone();
             // The main window shows the progress.
-            self.show_create = false;
+            self.close_create();
             self.start_create_direct(inputs, out, self.create_format, self.create_level, pw, false);
         }
     }
@@ -3712,5 +3739,24 @@ mod dir_view_tests {
         let rows = build_dir_view(&entries, "TryLook.app", "icon");
         assert_eq!(rows.len(), 1);
         assert_eq!(rows[0].display_name, "TryLook.app/Contents/Resources/icon.icns");
+    }
+
+    #[test]
+    fn cancelled_job_keeps_the_source() {
+        let file = std::env::temp_dir().join(format!("rustyrar-keep-{}.txt", std::process::id()));
+        std::fs::write(&file, "data").unwrap();
+        let delete = |cancel: &CancelToken| {
+            RustyRarApp::delete_sources(std::slice::from_ref(&file), cancel, Language::En)
+        };
+
+        let cancel = CancelToken::new();
+        cancel.cancel();
+        assert_eq!(delete(&cancel), Err(SOURCE_KEPT.to_owned()));
+        assert!(file.exists());
+
+        assert_eq!(delete(&CancelToken::new()), Ok(()));
+        assert!(!file.exists());
+        // It is gone now, so the real error is reported.
+        assert!(delete(&CancelToken::new()).unwrap_err().starts_with(DELETE_FAILED));
     }
 }
