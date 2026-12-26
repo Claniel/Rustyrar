@@ -254,6 +254,12 @@ pub fn extract_rar(
         tracker.set_totals(listing.entry_count as u64, listing.total_uncompressed);
     }
 
+    // Cache of directories already created, so we do not call create_dir_all
+    // (a stat + syscall) for every file that shares a parent folder.
+    let mut created_dirs: std::collections::HashSet<std::path::PathBuf> =
+        std::collections::HashSet::new();
+    created_dirs.insert(dest_dir.to_path_buf());
+
     walk_rar_archive(archive_path, password, |handle, meta| {
         cancel.check()?;
         let norm = normalize_archive_entry_path(&meta.raw_name)?;
@@ -264,11 +270,15 @@ pub fn extract_rar(
         let target = sanitize_extract_path(dest_dir, &meta.raw_name)?;
         tracker.set_current_file(&norm);
         if meta.is_dir {
-            fs::create_dir_all(&target)?;
+            if created_dirs.insert(target.clone()) {
+                fs::create_dir_all(&target)?;
+            }
             return skip_entry(handle);
         }
         if let Some(parent) = target.parent() {
-            fs::create_dir_all(parent)?;
+            if created_dirs.insert(parent.to_path_buf()) {
+                fs::create_dir_all(parent)?;
+            }
         }
         if target.exists() && !overwrite {
             return Err(RustyRarError::AlreadyExists(target.display().to_string()));
