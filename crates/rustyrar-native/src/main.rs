@@ -669,6 +669,17 @@ struct RustyRarApp {
     zip_bomb_prompt: Option<ZipBombPrompt>,
 }
 
+/// Returns the compression ratio if the sizes look like a zip bomb.
+fn zip_bomb_ratio_value(archive_size: u64, total_uncompressed: u64) -> Option<u64> {
+    let archive_size = archive_size.max(1);
+    let ratio = total_uncompressed / archive_size;
+    if ratio >= 100 && total_uncompressed >= 100 * 1024 * 1024 {
+        Some(ratio)
+    } else {
+        None
+    }
+}
+
 impl RustyRarApp {
     fn new(cc: &eframe::CreationContext<'_>, mode: LaunchMode) -> Self {
         setup_fonts(&cc.egui_ctx, Self::load_language());
@@ -1064,13 +1075,7 @@ impl RustyRarApp {
         } else {
             rustyrar_core::list_archive(archive, pw).ok()?
         };
-        let archive_size = listing.archive_size.max(1);
-        let ratio = listing.total_uncompressed / archive_size;
-        if ratio >= 100 && listing.total_uncompressed >= 100 * 1024 * 1024 {
-            Some(ratio)
-        } else {
-            None
-        }
+        zip_bomb_ratio_value(listing.archive_size, listing.total_uncompressed)
     }
 
     /// Bytes on the disk that this extract needs. It uses the rows of the open archive.
@@ -4120,5 +4125,36 @@ mod dir_view_tests {
         assert!(!file.exists());
         // It is gone now, so the real error is reported.
         assert!(delete(&CancelToken::new()).unwrap_err().starts_with(DELETE_FAILED));
+    }
+}
+
+#[cfg(test)]
+mod zip_bomb_tests {
+    use super::zip_bomb_ratio_value;
+
+    #[test]
+    fn below_ratio_returns_none() {
+        // 50:1 ratio, large enough size -> not a bomb.
+        assert!(zip_bomb_ratio_value(2 * 1024 * 1024, 100 * 1024 * 1024).is_none());
+    }
+
+    #[test]
+    fn below_size_returns_none() {
+        // 200:1 ratio but small uncompressed size -> not a bomb.
+        assert!(zip_bomb_ratio_value(1024 * 1024, 100 * 1024 * 1024 / 2).is_none());
+    }
+
+    #[test]
+    fn bomb_returns_ratio() {
+        // 200:1 ratio and large size -> bomb.
+        let r = zip_bomb_ratio_value(1024 * 1024, 200 * 1024 * 1024);
+        assert_eq!(r, Some(200));
+    }
+
+    #[test]
+    fn zero_archive_size_does_not_panic() {
+        // archive size 0 is clamped to 1.
+        let r = zip_bomb_ratio_value(0, 100 * 1024 * 1024);
+        assert_eq!(r, Some(100 * 1024 * 1024));
     }
 }
