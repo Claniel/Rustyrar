@@ -15,8 +15,8 @@ pub use model::{
     ExtractTarget, OperationSummary, PreviewContent, TestSummary,
 };
 pub use ops::{
-    create_archive, extract_archive, list_archive, preview_entry, resolve_extract_destination,
-    test_archive, zip_bomb_ratio,
+    add_entries_to_archive, create_archive, extract_archive, list_archive, preview_entry,
+    resolve_extract_destination, test_archive, zip_bomb_ratio,
 };
 pub use progress::{CancelToken, ProgressEvent, ProgressTracker};
 pub use security::{normalize_archive_entry_path, sanitize_extract_path};
