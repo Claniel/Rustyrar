@@ -167,6 +167,8 @@ impl Backdrop {
                 break;
             }
         }
+        // The same caption offset can hit a dialog window.
+        strip_frame(hwnd);
         // winit resets the dark attribute when the system theme changes, so that is part of the key.
         let state = (hwnd, dark, ctx.system_theme());
         let id = Id::new(("mica", id));
@@ -198,6 +200,15 @@ impl Backdrop {
         child
     }
 
+    /// Strips the caption and border winit gives an undecorated window. On some
+    /// systems the compositor still reserves that frame for the drawing surface,
+    /// so the content is drawn about 30 px low while the pointer keeps the
+    /// un-offset client position. Call it every frame; winit puts the styles
+    /// back after a maximize or restore.
+    pub fn keep_borderless(&self) {
+        strip_frame(self.hwnd);
+    }
+
     pub fn set_dark(&self, dark: bool) {
         const USE_IMMERSIVE_DARK_MODE: u32 = 20;
         self.set(USE_IMMERSIVE_DARK_MODE, i32::from(dark));
@@ -225,10 +236,144 @@ impl Backdrop {
         Self { active: false }
     }
 
+    pub fn keep_borderless(&self) {}
+
     pub fn set_dark(&self, _dark: bool) {}
 
     fn adopt(self, _ctx: &egui::Context, _id: &str, _title: &str, _dark: bool) -> Self {
         self
+    }
+}
+
+#[cfg(windows)]
+const GWL_STYLE: i32 = -16;
+#[cfg(windows)]
+const WS_CAPTION: isize = 0x00C0_0000;
+#[cfg(windows)]
+const WS_BORDER: isize = 0x0080_0000;
+#[cfg(windows)]
+const WS_SYSMENU: isize = 0x0008_0000;
+#[cfg(windows)]
+const WS_MAXIMIZE: isize = 0x0100_0000;
+#[cfg(windows)]
+const WS_THICKFRAME: isize = 0x0004_0000;
+
+#[cfg(windows)]
+#[repr(C)]
+struct WinRect {
+    left: i32,
+    top: i32,
+    right: i32,
+    bottom: i32,
+}
+
+#[cfg(windows)]
+#[repr(C)]
+struct MonitorInfo {
+    cb_size: u32,
+    rc_monitor: WinRect,
+    rc_work: WinRect,
+    dw_flags: u32,
+}
+
+/// Removes the caption and border so the drawn surface and the pointer share
+/// one origin again. A maximized window also moves into the monitor's work
+/// area, because a window without a caption would cover the taskbar.
+#[cfg(windows)]
+fn strip_frame(hwnd: isize) {
+    #[link(name = "user32")]
+    unsafe extern "system" {
+        fn GetWindowLongPtrW(hwnd: isize, index: i32) -> isize;
+        fn SetWindowLongPtrW(hwnd: isize, index: i32, value: isize) -> isize;
+        fn SetWindowPos(hwnd: isize, after: isize, x: i32, y: i32, cx: i32, cy: i32, flags: u32) -> i32;
+    }
+    if hwnd == 0 {
+        return;
+    }
+    fit_maximized(hwnd);
+    // SAFETY: hwnd is a window of this process; the calls only read and write its style.
+    let style = unsafe { GetWindowLongPtrW(hwnd, GWL_STYLE) };
+    let mut drop = WS_CAPTION | WS_BORDER;
+    if style & WS_SYSMENU == 0 {
+        drop |= WS_MAXIMIZE;
+    }
+    let bare = style & !drop;
+    if bare != style {
+        unsafe {
+            SetWindowLongPtrW(hwnd, GWL_STYLE, bare);
+            // SWP_FRAMECHANGED makes Windows recalculate the frame.
+            SetWindowPos(hwnd, 0, 0, 0, 0, 0, 0x0001 | 0x0002 | 0x0004 | 0x0010 | 0x0020);
+        }
+    }
+}
+
+/// Keeps a maximized borderless window inside the work area, so the taskbar stays visible.
+#[cfg(windows)]
+fn fit_maximized(hwnd: isize) {
+    #[link(name = "user32")]
+    unsafe extern "system" {
+        fn IsZoomed(hwnd: isize) -> i32;
+        fn GetWindowLongPtrW(hwnd: isize, index: i32) -> isize;
+        fn GetWindowRect(hwnd: isize, rect: *mut WinRect) -> i32;
+        fn MonitorFromWindow(hwnd: isize, flags: u32) -> isize;
+        fn GetMonitorInfoW(monitor: isize, info: *mut MonitorInfo) -> i32;
+        fn SetWindowPos(hwnd: isize, after: isize, x: i32, y: i32, cx: i32, cy: i32, flags: u32) -> i32;
+    }
+    #[link(name = "dwmapi")]
+    unsafe extern "system" {
+        fn DwmGetWindowAttribute(hwnd: isize, attr: u32, pv: *mut std::ffi::c_void, size: u32) -> i32;
+    }
+    // SAFETY: every pointer below points at a live local that outlives its call.
+    unsafe {
+        if IsZoomed(hwnd) == 0 || GetWindowLongPtrW(hwnd, GWL_STYLE) & WS_THICKFRAME == 0 {
+            return;
+        }
+        let monitor = MonitorFromWindow(hwnd, 2);
+        if monitor == 0 {
+            return;
+        }
+        let mut info = MonitorInfo {
+            cb_size: std::mem::size_of::<MonitorInfo>() as u32,
+            rc_monitor: WinRect { left: 0, top: 0, right: 0, bottom: 0 },
+            rc_work: WinRect { left: 0, top: 0, right: 0, bottom: 0 },
+            dw_flags: 0,
+        };
+        if GetMonitorInfoW(monitor, &mut info) == 0 {
+            return;
+        }
+        let mut window = WinRect { left: 0, top: 0, right: 0, bottom: 0 };
+        if GetWindowRect(hwnd, &mut window) == 0 {
+            return;
+        }
+        let mut frame = WinRect { left: 0, top: 0, right: 0, bottom: 0 };
+        let read_frame = DwmGetWindowAttribute(
+            hwnd,
+            9,
+            &mut frame as *mut WinRect as *mut std::ffi::c_void,
+            std::mem::size_of::<WinRect>() as u32,
+        ) == 0;
+        let border = if read_frame {
+            [
+                frame.left - window.left,
+                frame.top - window.top,
+                window.right - frame.right,
+                window.bottom - frame.bottom,
+            ]
+            .map(|b| if (0..=64).contains(&b) { b } else { 0 })
+        } else {
+            [0, 0, 0, 0]
+        };
+        let monitor_r = [info.rc_monitor.left, info.rc_monitor.top, info.rc_monitor.right, info.rc_monitor.bottom];
+        let work = [info.rc_work.left, info.rc_work.top, info.rc_work.right, info.rc_work.bottom];
+        let [l, t, r, b] = if work == monitor_r {
+            [work[0] - border[0], work[1] - border[1], work[2] + border[2], work[3] - 1]
+        } else {
+            [work[0] - border[0], work[1] - border[1], work[2] + border[2], work[3] + border[3]]
+        };
+        if [l, t, r, b] != [window.left, window.top, window.right, window.bottom] {
+            // SWP_NOZORDER | SWP_NOACTIVATE
+            SetWindowPos(hwnd, 0, l, t, r - l, b - t, 0x0004 | 0x0010);
+        }
     }
 }
 

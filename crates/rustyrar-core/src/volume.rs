@@ -1,6 +1,7 @@
 use std::fs::{self, File, OpenOptions};
 use std::io::{self, BufWriter, Read, Seek, SeekFrom, Write};
 use std::path::{Path, PathBuf};
+use tempfile::NamedTempFile;
 
 use crate::RustyRarError;
 
@@ -784,9 +785,11 @@ impl Drop for MultiVolumeWriter {
 
 /// Unified buffered output sink supporting both single-file and multi-volume archive creation.
 pub enum ArchiveSink {
+    /// Written to a temporary file next to the target, which `commit` renames into place.
     Single {
         path: PathBuf,
-        writer: BufWriter<File>,
+        target: PathBuf,
+        writer: BufWriter<NamedTempFile>,
     },
     Split {
         writer: BufWriter<MultiVolumeWriter>,
@@ -806,9 +809,10 @@ impl ArchiveSink {
                 if let Some(parent) = output_path.parent().filter(|p| !p.as_os_str().is_empty()) {
                     fs::create_dir_all(parent)?;
                 }
-                let file = File::create(output_path)?;
+                let (target, file) = create_temp_beside(output_path)?;
                 Ok(Self::Single {
                     path: output_path.to_path_buf(),
+                    target,
                     writer: BufWriter::with_capacity(1024 * 1024, file),
                 })
             }
@@ -818,8 +822,16 @@ impl ArchiveSink {
     /// Flush buffers, commit volume files, and return `(primary_output_path, volume_count)`.
     pub fn commit(self) -> Result<(PathBuf, usize), RustyRarError> {
         match self {
-            Self::Single { path, mut writer } => {
-                writer.flush()?;
+            Self::Single {
+                path,
+                target,
+                writer,
+            } => {
+                let file = writer
+                    .into_inner()
+                    .map_err(|e| RustyRarError::Io(e.into_error()))?;
+                file.as_file().sync_all()?;
+                file.persist(target).map_err(|e| e.error)?;
                 Ok((path, 1))
             }
             Self::Split { writer } => {
@@ -835,6 +847,50 @@ impl ArchiveSink {
             }
         }
     }
+}
+
+/// Create a temporary file in the folder of `output_path`. It is deleted on drop, so a failed or
+/// cancelled operation leaves an existing archive as it was. Returns the path to rename it to.
+fn create_temp_beside(output_path: &Path) -> Result<(PathBuf, NamedTempFile), RustyRarError> {
+    let existing = match fs::metadata(output_path) {
+        Ok(meta) if !meta.is_file() => {
+            return Err(RustyRarError::InvalidInput(format!(
+                "output path is not a file: {}",
+                output_path.display()
+            )));
+        }
+        Ok(meta) => {
+            // Fail now, not after all the work, when the old archive is read-only.
+            OpenOptions::new().write(true).open(output_path)?;
+            Some(meta)
+        }
+        Err(e) if e.kind() == io::ErrorKind::NotFound => None,
+        Err(e) => return Err(e.into()),
+    };
+    // A rename replaces a symlink itself, so follow it to the real file first.
+    let target = if existing.is_some() {
+        fs::canonicalize(output_path)?
+    } else {
+        output_path.to_path_buf()
+    };
+    let dir = target
+        .parent()
+        .filter(|p| !p.as_os_str().is_empty())
+        .unwrap_or_else(|| Path::new("."));
+
+    let mut builder = tempfile::Builder::new();
+    builder.prefix(".rustyrar-").suffix(".tmp");
+    // Temporary files are private by default. Use the normal mode for a new archive.
+    #[cfg(unix)]
+    builder.permissions(std::os::unix::fs::PermissionsExt::from_mode(0o666));
+    let file = builder.tempfile_in(dir)?;
+    #[cfg(unix)]
+    if let Some(meta) = existing {
+        file.as_file().set_permissions(meta.permissions())?;
+    }
+    #[cfg(not(unix))]
+    let _ = existing;
+    Ok((target, file))
 }
 
 impl Write for ArchiveSink {

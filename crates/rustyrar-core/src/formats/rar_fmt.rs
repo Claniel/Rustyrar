@@ -307,7 +307,15 @@ pub fn extract_rar(
         tracker.set_totals(listing.entry_count as u64, listing.total_uncompressed);
     }
 
-    walk_rar_archive(&effective_path, password, |handle, meta| {
+    // Cache of directories already created, so we do not call create_dir_all
+    // (a stat + syscall) for every file that shares a parent folder.
+    let mut created_dirs: std::collections::HashSet<std::path::PathBuf> =
+        std::collections::HashSet::new();
+    created_dirs.insert(dest_dir.to_path_buf());
+
+    let mut partial_paths: Vec<std::path::PathBuf> = Vec::new();
+
+    let walk_result = walk_rar_archive(&effective_path, password, |handle, meta| {
         cancel.check()?;
         let norm = normalize_archive_entry_path(&meta.raw_name)?;
         if norm.is_empty() || !matches_selection(&norm, selected) {
@@ -317,14 +325,22 @@ pub fn extract_rar(
         let target = sanitize_extract_path(dest_dir, &meta.raw_name)?;
         tracker.set_current_file(&norm);
         if meta.is_dir {
-            fs::create_dir_all(&target)?;
+            if created_dirs.insert(target.clone()) {
+                fs::create_dir_all(&target)?;
+            }
             return skip_entry(handle);
         }
         if let Some(parent) = target.parent() {
-            fs::create_dir_all(parent)?;
+            if created_dirs.insert(parent.to_path_buf()) {
+                fs::create_dir_all(parent)?;
+            }
         }
         if target.exists() && !overwrite {
             return Err(RustyRarError::AlreadyExists(target.display().to_string()));
+        }
+        let is_new = !target.exists();
+        if is_new {
+            partial_paths.push(target.clone());
         }
 
         let file = File::create(&target)?;
@@ -350,7 +366,14 @@ pub fn extract_rar(
         }
         tracker.inc_files(1);
         Ok(())
-    })?;
+    });
+
+    if let Err(_) = &walk_result {
+        for p in &partial_paths {
+            let _ = fs::remove_file(p);
+        }
+    }
+    walk_result?;
 
     tracker.finish();
     let snap = tracker.snapshot();

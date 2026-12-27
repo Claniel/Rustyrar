@@ -95,6 +95,8 @@ pub struct ProgressTracker {
     bytes_done: AtomicU64,
     bytes_total: AtomicU64,
     last_emit_ms: AtomicU64,
+    /// Start of the speed window: the time and the bytes done at that time.
+    speed_window: std::sync::Mutex<(Instant, u64)>,
     paused: AtomicBool,
     current_file: std::sync::Mutex<String>,
     callback: Arc<dyn Fn(ProgressEvent) + Send + Sync>,
@@ -115,6 +117,7 @@ impl ProgressTracker {
             bytes_done: AtomicU64::new(0),
             bytes_total: AtomicU64::new(bytes_total),
             last_emit_ms: AtomicU64::new(0),
+            speed_window: std::sync::Mutex::new((Instant::now(), 0)),
             paused: AtomicBool::new(false),
             current_file: std::sync::Mutex::new(String::new()),
             callback: Arc::new(callback),
@@ -163,11 +166,19 @@ impl ProgressTracker {
         let bytes_total = self.bytes_total.load(Ordering::Relaxed);
         let files_done = self.files_done.load(Ordering::Relaxed);
         let files_total = self.files_total.load(Ordering::Relaxed);
-        let secs = elapsed.as_secs_f64();
-        let speed_mb_s = if secs > 0.001 {
-            (bytes_done as f64 / (1024.0 * 1024.0)) / secs
-        } else {
-            0.0
+        let speed_mb_s = {
+            let mut window = self.speed_window.lock().unwrap_or_else(|e| e.into_inner());
+            let (window_start, window_bytes) = *window;
+            let wsecs = window_start.elapsed().as_secs_f64();
+            let speed = if wsecs > 0.001 {
+                ((bytes_done.saturating_sub(window_bytes)) as f64 / (1024.0 * 1024.0)) / wsecs
+            } else {
+                0.0
+            };
+            if wsecs >= 1.0 {
+                *window = (Instant::now(), bytes_done);
+            }
+            speed
         };
         let percent = if bytes_total > 0 {
             ((bytes_done as f64 / bytes_total as f64) * 100.0).min(100.0)

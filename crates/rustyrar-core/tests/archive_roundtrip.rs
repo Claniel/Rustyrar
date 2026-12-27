@@ -345,6 +345,165 @@ fn cancel_while_running_is_reported_as_cancelled() {
 }
 
 #[test]
+fn existing_archive_is_replaced_only_when_the_new_one_is_complete() {
+    let tmp = TempDir::new().unwrap();
+    let input = tmp.path().join("data.bin");
+    fs::write(&input, incompressible_bytes(256 * 1024)).unwrap();
+
+    for format in [
+        ArchiveFormat::Zip,
+        ArchiveFormat::SevenZ,
+        ArchiveFormat::Tar,
+        ArchiveFormat::TarGz,
+        ArchiveFormat::TarZst,
+        ArchiveFormat::Gz,
+        ArchiveFormat::Zst,
+    ] {
+        let dir = TempDir::new().unwrap();
+        let output = dir.path().join(format!("out.{}", format.extension()));
+        fs::write(&output, b"old archive").unwrap();
+        let opts = CreateOptions {
+            inputs: vec![input.clone()],
+            output_path: output.clone(),
+            format,
+            level: CompressionLevel::Normal,
+            password: None,
+            threads: 2,
+            volume_size: None,
+        };
+
+        let cancel = CancelToken::new();
+        let trigger = cancel.clone();
+        let tracker = ProgressTracker::new("create", 0, 0, move |ev| {
+            if !ev.current_file.is_empty() {
+                trigger.cancel();
+            }
+        });
+        // Progress is reported at most every 60 ms, counted from the creation of the tracker.
+        std::thread::sleep(std::time::Duration::from_millis(80));
+        let res = create_archive(&opts, &tracker, &cancel);
+        assert!(
+            matches!(res, Err(RustyRarError::Cancelled)),
+            "{format:?}: {res:?}"
+        );
+        assert_eq!(fs::read(&output).unwrap(), b"old archive", "{format:?}");
+        assert_eq!(fs::read_dir(dir.path()).unwrap().count(), 1, "{format:?}");
+
+        let summary =
+            create_archive(&opts, &ProgressTracker::noop("create"), &CancelToken::new()).unwrap();
+        assert_eq!(summary.output_path, output);
+        test_archive(
+            &output,
+            None,
+            &ProgressTracker::noop("test"),
+            &CancelToken::new(),
+        )
+        .unwrap();
+        assert_ne!(fs::read(&output).unwrap(), b"old archive", "{format:?}");
+        assert_eq!(fs::read_dir(dir.path()).unwrap().count(), 1, "{format:?}");
+    }
+}
+
+#[cfg(unix)]
+#[test]
+fn replacing_an_archive_keeps_its_mode_and_symlink() {
+    use std::os::unix::fs::{PermissionsExt, symlink};
+
+    let tmp = TempDir::new().unwrap();
+    let inputs = seed_sample_tree(tmp.path());
+    let real = tmp.path().join("real.zip");
+    let link = tmp.path().join("link.zip");
+    fs::write(&real, b"old archive").unwrap();
+    fs::set_permissions(&real, fs::Permissions::from_mode(0o640)).unwrap();
+    symlink(&real, &link).unwrap();
+
+    create_archive(
+        &CreateOptions {
+            inputs,
+            output_path: link.clone(),
+            format: ArchiveFormat::Zip,
+            level: CompressionLevel::Normal,
+            password: None,
+            threads: 2,
+            volume_size: None,
+        },
+        &ProgressTracker::noop("create"),
+        &CancelToken::new(),
+    )
+    .unwrap();
+
+    assert!(fs::symlink_metadata(&link).unwrap().is_symlink());
+    assert_ne!(fs::read(&real).unwrap(), b"old archive");
+    assert_eq!(
+        fs::metadata(&real).unwrap().permissions().mode() & 0o777,
+        0o640
+    );
+}
+
+#[test]
+fn extraction_cancel_leaves_no_partial_files() {
+    let tmp = TempDir::new().unwrap();
+    let input = tmp.path().join("big.bin");
+    fs::write(&input, vec![7u8; 8 * 1024 * 1024]).unwrap();
+
+    for format in [
+        ArchiveFormat::Zip,
+        ArchiveFormat::SevenZ,
+        ArchiveFormat::Tar,
+        ArchiveFormat::TarGz,
+        ArchiveFormat::TarZst,
+        ArchiveFormat::Gz,
+        ArchiveFormat::Zst,
+    ] {
+        let cancel = CancelToken::new();
+        let archive_path = tmp.path().join(format!("big.{}", format.extension()));
+        create_archive(
+            &CreateOptions {
+                inputs: vec![input.clone()],
+                output_path: archive_path.clone(),
+                format,
+                level: CompressionLevel::Normal,
+                password: None,
+                threads: 1,
+                volume_size: None,
+            },
+            &ProgressTracker::noop("create"),
+            &cancel,
+        )
+        .unwrap();
+
+        let out_dir = tmp.path().join(format!("out_{:?}", format));
+        let cancel2 = CancelToken::new();
+        let trigger = cancel2.clone();
+        std::thread::spawn(move || {
+            std::thread::sleep(std::time::Duration::from_millis(5));
+            trigger.cancel();
+        });
+        let res = extract_archive(
+            &ExtractOptions {
+                archive_path: archive_path.clone(),
+                target: ExtractTarget::Custom(out_dir.clone()),
+                password: None,
+                selected_entries: vec![],
+                overwrite: true,
+            },
+            1,
+            &ProgressTracker::noop("extract"),
+            &cancel2,
+        );
+        assert!(matches!(res, Err(RustyRarError::Cancelled)), "{format:?}: {res:?}");
+
+        // The single extracted file must not be left behind (partially or fully).
+        let expected = out_dir.join("big.bin");
+        assert!(
+            !expected.exists(),
+            "{format:?}: partial file left behind at {}",
+            expected.display()
+        );
+    }
+}
+
+#[test]
 fn pause_resume_and_eta_snapshot_work() {
     let cancel = CancelToken::new();
     let tracker = ProgressTracker::new("extract", 2, 1024 * 1024 * 10, |_| {});

@@ -2,7 +2,7 @@ use clap::{Parser, Subcommand, ValueEnum};
 use rustyrar_core::{
     ArchiveFormat, CancelToken, CompressionLevel, CreateOptions, ExtractOptions, ExtractTarget,
     ProgressTracker, create_archive, detect_by_extension, extract_archive, list_archive,
-    parse_volume_size, preview_entry, test_archive,
+    parse_volume_size, preview_entry, test_archive, zip_bomb_ratio,
 };
 use std::io::{self, Write};
 use std::path::PathBuf;
@@ -116,6 +116,9 @@ enum Commands {
         overwrite: bool,
         #[arg(short = 'j', long, default_value_t = 0)]
         threads: usize,
+        /// Allow extracting archives with extreme compression ratios
+        #[arg(long)]
+        allow_large: bool,
     },
     /// Verify archive integrity and checksums
     Test {
@@ -240,6 +243,7 @@ fn run(cli: Cli, cancel: &CancelToken) -> Result<(), Box<dyn std::error::Error>>
             password,
             overwrite,
             threads,
+            allow_large,
         } => {
             let target = if let Some(dir) = output {
                 ExtractTarget::Custom(dir)
@@ -250,6 +254,17 @@ fn run(cli: Cli, cancel: &CancelToken) -> Result<(), Box<dyn std::error::Error>>
             } else {
                 ExtractTarget::ToFolder
             };
+            if !allow_large {
+                if let Ok(listing) = list_archive(&archive, password.as_deref()) {
+                    if let Some(ratio) = zip_bomb_ratio(&listing) {
+                        return Err(format!(
+                            "Possible zip bomb: compression ratio {}:{} ({} uncompressed). Use --allow-large to proceed.",
+                            ratio, 1, human_bytes(listing.total_uncompressed)
+                        )
+                        .into());
+                    }
+                }
+            }
             let tracker = make_cli_tracker("extract");
             let opts = ExtractOptions {
                 archive_path: archive,

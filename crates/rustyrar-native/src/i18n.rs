@@ -1662,7 +1662,7 @@ static ID: &[(&str, &str)] = &[
     ("Remove", "Hapus"),
     ("Minimize", "Minimalkan"),
     ("Maximize", "Maksimalkan"),
-    ("Archive created. The original files were not deleted.", "Arsip dibuat. Berkas asli tidak dihapus.")
+    ("Archive created. The original files were not deleted.", "Arsip dibuat. Berkas asli tidak dihapus."),
 ];
 
 #[cfg(test)]
