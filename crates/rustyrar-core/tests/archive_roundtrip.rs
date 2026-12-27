@@ -444,7 +444,7 @@ fn replacing_an_archive_keeps_its_mode_and_symlink() {
 fn extraction_cancel_leaves_no_partial_files() {
     let tmp = TempDir::new().unwrap();
     let input = tmp.path().join("big.bin");
-    fs::write(&input, vec![7u8; 8 * 1024 * 1024]).unwrap();
+    fs::write(&input, vec![7u8; 64 * 1024 * 1024]).unwrap();
 
     for format in [
         ArchiveFormat::Zip,
@@ -473,12 +473,16 @@ fn extraction_cancel_leaves_no_partial_files() {
         .unwrap();
 
         let out_dir = tmp.path().join(format!("out_{:?}", format));
+        let expected = out_dir.join("big.bin");
+
         let cancel2 = CancelToken::new();
         let trigger = cancel2.clone();
-        std::thread::spawn(move || {
-            std::thread::sleep(std::time::Duration::from_millis(5));
-            trigger.cancel();
+        let tracker = ProgressTracker::new("extract", 0, 0, move |ev| {
+            if ev.bytes_done >= 1024 * 1024 {
+                trigger.cancel();
+            }
         });
+
         let res = extract_archive(
             &ExtractOptions {
                 archive_path: archive_path.clone(),
@@ -488,13 +492,13 @@ fn extraction_cancel_leaves_no_partial_files() {
                 overwrite: true,
             },
             1,
-            &ProgressTracker::noop("extract"),
+            &tracker,
             &cancel2,
         );
+
         assert!(matches!(res, Err(RustyRarError::Cancelled)), "{format:?}: {res:?}");
 
         // The single extracted file must not be left behind (partially or fully).
-        let expected = out_dir.join("big.bin");
         assert!(
             !expected.exists(),
             "{format:?}: partial file left behind at {}",
