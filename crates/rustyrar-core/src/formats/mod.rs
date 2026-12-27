@@ -9,10 +9,45 @@ use std::fs;
 use std::path::{Path, PathBuf};
 use walkdir::WalkDir;
 
+use crate::progress::CancelToken;
 use crate::model::{ArchiveEntry, ArchiveFormat, ArchiveListing};
 use crate::security::normalize_archive_entry_path;
 use crate::volume::VolumeSet;
 use crate::RustyRarError;
+
+/// Tracks files created during an extraction so they can be removed if the operation is cancelled.
+/// Only files that did not exist before extraction are tracked, so pre-existing files are never deleted.
+pub struct PartialFileGuard {
+    paths: Vec<PathBuf>,
+    cancel: CancelToken,
+}
+
+impl PartialFileGuard {
+    pub fn new(cancel: CancelToken) -> Self {
+        Self {
+            paths: Vec::new(),
+            cancel,
+        }
+    }
+
+    pub fn track(&mut self, path: PathBuf) {
+        self.paths.push(path);
+    }
+
+    pub fn disarm(&mut self) {
+        self.paths.clear();
+    }
+}
+
+impl Drop for PartialFileGuard {
+    fn drop(&mut self) {
+        if self.cancel.is_cancelled() {
+            for p in &self.paths {
+                let _ = fs::remove_file(p);
+            }
+        }
+    }
+}
 
 /// Source item collected from disk for archiving.
 #[derive(Debug, Clone)]

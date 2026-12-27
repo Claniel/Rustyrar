@@ -313,7 +313,9 @@ pub fn extract_rar(
         std::collections::HashSet::new();
     created_dirs.insert(dest_dir.to_path_buf());
 
-    walk_rar_archive(&effective_path, password, |handle, meta| {
+    let mut partial_paths: Vec<std::path::PathBuf> = Vec::new();
+
+    let walk_result = walk_rar_archive(&effective_path, password, |handle, meta| {
         cancel.check()?;
         let norm = normalize_archive_entry_path(&meta.raw_name)?;
         if norm.is_empty() || !matches_selection(&norm, selected) {
@@ -335,6 +337,10 @@ pub fn extract_rar(
         }
         if target.exists() && !overwrite {
             return Err(RustyRarError::AlreadyExists(target.display().to_string()));
+        }
+        let is_new = !target.exists();
+        if is_new {
+            partial_paths.push(target.clone());
         }
 
         let file = File::create(&target)?;
@@ -360,7 +366,14 @@ pub fn extract_rar(
         }
         tracker.inc_files(1);
         Ok(())
-    })?;
+    });
+
+    if let Err(_) = &walk_result {
+        for p in &partial_paths {
+            let _ = fs::remove_file(p);
+        }
+    }
+    walk_result?;
 
     tracker.finish();
     let snap = tracker.snapshot();
