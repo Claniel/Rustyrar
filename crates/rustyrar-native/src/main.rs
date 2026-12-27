@@ -771,6 +771,10 @@ impl RustyRarApp {
         match mode {
             LaunchMode::Normal(Some(p)) => app.open_archive(p),
             LaunchMode::QuickExtract { archive, target } => {
+                // List first so the zip bomb check can run.
+                if let Ok(listing) = rustyrar_core::list_archive(&archive, None) {
+                    app.listing = Some(listing);
+                }
                 app.start_extract(archive, target, Vec::new(), true);
             }
             LaunchMode::QuickCreate {
@@ -1238,6 +1242,23 @@ impl RustyRarApp {
             self.selected.iter().cloned().collect()
         };
         if entries.is_empty() { return; }
+        // Zip bomb check: list first if needed.
+        let listing = if let Some(l) = self.listing.as_ref().filter(|l| l.archive_path == archive_path) {
+            Some(l.clone())
+        } else {
+            rustyrar_core::list_archive(&archive_path, None).ok()
+        };
+        if let Some(l) = &listing {
+            let archive_size = l.archive_size.max(1);
+            let ratio = l.total_uncompressed / archive_size;
+            if ratio >= 100 && l.total_uncompressed >= 100 * 1024 * 1024 {
+                let mut s = self.shared.lock().unwrap();
+                s.status = format!("Possible zip bomb ({}:1). Drag aborted.", ratio);
+                s.had_error = true;
+                s.done = true;
+                return;
+            }
+        }
         let temp_dir = std::env::temp_dir().join("RustyRAR").join("drag").join(std::process::id().to_string());
         let _ = std::fs::remove_dir_all(&temp_dir);
         let _ = std::fs::create_dir_all(&temp_dir);
