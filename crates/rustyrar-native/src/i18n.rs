@@ -20,7 +20,7 @@ pub enum Language {
 }
 
 impl Language {
-    pub const ALL: [Language; 11] = [
+    pub const ALL: [Language; 12] = [
         Language::En,
         Language::Es,
         Language::Tr,
@@ -247,7 +247,7 @@ static UK: &[(&str, &str)] = &[
     ("Settings*", "Налаштування*"),
     ("Here (single root item)", "Тут (один елемент у корені)"),
     ("New subfolder (multiple items)", "Нова підпапка (кілька елементів)"),
-    ("Custom", "Власний шлях"),
+    ("Custom", "Власний"),
     ("Smart Extract → {}", "Розумне розпакування → {}"),
     ("Drop an archive here or click Open...", "Перетягни сюди архів або натисни «Відкрити»…"),
     ("Filter entries...", "Фільтрувати вміст…"),
@@ -1830,6 +1830,7 @@ mod tests {
             (Language::ZhHans, ZH_HANS),
             (Language::Ja, JA),
             (Language::Id, ID),
+            (Language::Uk, UK),
         ]
     }
 
