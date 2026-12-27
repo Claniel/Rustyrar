@@ -3675,8 +3675,18 @@ impl eframe::App for RustyRarApp {
         self.poll_open();
         self.poll_preview(ctx);
         #[cfg(target_os = "macos")]
-        if let Some(path) = macos_open::take_opened_paths().into_iter().last() {
-            self.open_archive(path);
+        for action in macos_open::take_actions() {
+            match action {
+                macos_open::MacOsAction::OpenArchive(path) => self.open_archive(path),
+                macos_open::MacOsAction::Extract { archive, target } => {
+                    self.start_extract(archive, target, Vec::new(), false);
+                }
+                macos_open::MacOsAction::Create { output, inputs } => {
+                    self.create_inputs = inputs;
+                    self.show_create = true;
+                    let _ = output;
+                }
+            }
         }
         match self.mode {
             LaunchMode::QuickExtract { .. }
