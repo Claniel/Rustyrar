@@ -545,6 +545,16 @@ struct ZipBombPrompt {
     overwrite: bool,
 }
 
+/// Files at the destination already exist, so the app asks before it replaces them.
+#[derive(Clone)]
+struct OverwritePrompt {
+    conflicts: usize,
+    sample: Vec<String>,
+    archive: PathBuf,
+    target: ExtractTarget,
+    entries: Vec<String>,
+}
+
 /// Free bytes on the disk that holds `dir`. `None` when the size is not known.
 fn free_space(dir: &std::path::Path) -> Option<u64> {
     let mut path = dir.to_path_buf();
@@ -667,6 +677,8 @@ struct RustyRarApp {
     /// Shown before an extract larger than 10 GB, for safety.
     large_extract_prompt: Option<LargeExtractPrompt>,
     zip_bomb_prompt: Option<ZipBombPrompt>,
+    /// Shown before an extract that would replace files that already exist.
+    overwrite_prompt: Option<OverwritePrompt>,
 }
 
 impl RustyRarApp {
@@ -766,6 +778,7 @@ impl RustyRarApp {
             space_prompt: None,
             large_extract_prompt: None,
             zip_bomb_prompt: None,
+            overwrite_prompt: None,
         };
 
         match mode {
@@ -1164,6 +1177,68 @@ impl RustyRarApp {
                     target,
                     entries: selected_entries,
                     overwrite,
+                });
+                return;
+            }
+        }
+        self.begin_extract_or_ask(archive_path, target, selected_entries, overwrite);
+    }
+
+    /// True when the running window can show the overwrite dialog.
+    fn has_main_window(&self) -> bool {
+        matches!(self.mode, LaunchMode::Normal(_) | LaunchMode::AddToArchive { .. })
+    }
+
+    /// Number of selected files that already exist in the destination, with a few names.
+    fn conflict_summary(
+        &self,
+        archive: &std::path::Path,
+        target: &ExtractTarget,
+        selected: &[String],
+    ) -> Option<(usize, Vec<String>)> {
+        let listing = self
+            .listing
+            .as_ref()
+            .filter(|l| l.archive_path == archive)?;
+        let dir = rustyrar_core::resolve_extract_destination(archive, target);
+        let mut conflicts = 0usize;
+        let mut sample = Vec::new();
+        for entry in &listing.entries {
+            if entry.is_dir {
+                continue;
+            }
+            if !selected.is_empty() && !selected.contains(&entry.path) {
+                continue;
+            }
+            let rel = entry.path.replace('/', std::path::MAIN_SEPARATOR_STR);
+            if dir.join(rel).exists() {
+                conflicts += 1;
+                if sample.len() < 5 {
+                    sample.push(entry.path.clone());
+                }
+            }
+        }
+        (conflicts > 0).then_some((conflicts, sample))
+    }
+
+    /// Asks before an extract replaces existing files. Other windows extract right away.
+    fn begin_extract_or_ask(
+        &mut self,
+        archive_path: PathBuf,
+        target: ExtractTarget,
+        selected_entries: Vec<String>,
+        overwrite: bool,
+    ) {
+        if self.has_main_window() {
+            if let Some((conflicts, sample)) =
+                self.conflict_summary(&archive_path, &target, &selected_entries)
+            {
+                self.overwrite_prompt = Some(OverwritePrompt {
+                    conflicts,
+                    sample,
+                    archive: archive_path,
+                    target,
+                    entries: selected_entries,
                 });
                 return;
             }
@@ -2704,6 +2779,9 @@ impl RustyRarApp {
         if self.zip_bomb_prompt.is_some() {
             self.zip_bomb_dialog(ctx, &p);
         }
+        if self.overwrite_prompt.is_some() {
+            self.overwrite_dialog(ctx, &p);
+        }
         self.draw_progress_overlay(ctx, &p);
     }
 
@@ -2753,7 +2831,7 @@ impl RustyRarApp {
         });
         if go {
             self.space_prompt = None;
-            self.begin_extract(sp.archive, sp.target, sp.entries, sp.overwrite);
+            self.begin_extract_or_ask(sp.archive, sp.target, sp.entries, sp.overwrite);
             return;
         }
         if !open || done {
@@ -2854,6 +2932,85 @@ impl RustyRarApp {
         }
         if !open || done {
             self.zip_bomb_prompt = None;
+        }
+    }
+
+    /// Asks before existing files at the destination are replaced.
+    fn overwrite_dialog(&mut self, ctx: &egui::Context, p: &Palette) {
+        let Some(op) = self.overwrite_prompt.clone() else {
+            return;
+        };
+        let lang = self.language;
+        let owner = self.backdrop;
+        let title = i18n::tr(lang, "Files already exist");
+        let mut done = false;
+        let mut replace = false;
+        let mut keep = false;
+        let open = mica::dialog(
+            ctx,
+            p,
+            lang,
+            owner,
+            "overwrite_dialog",
+            title,
+            vec2(560.0, 300.0),
+            |ui| {
+                let line = i18n::trf(
+                    lang,
+                    "{} files in the archive already exist in the destination folder.",
+                    &[&op.conflicts.to_string()],
+                );
+                ui.label(RichText::new(line).size(14.0).color(p.text));
+                ui.add_space(4.0);
+                ScrollArea::vertical().max_height(90.0).show(ui, |ui| {
+                    for name in &op.sample {
+                        ui.label(RichText::new(name).size(12.0).color(p.sub));
+                    }
+                });
+                ui.add_space(4.0);
+                ui.label(
+                    RichText::new(i18n::tr(lang, "Replace them, or keep the existing files?"))
+                        .size(13.0)
+                        .color(p.sub),
+                );
+                mica::dialog_footer(ui, p, |ui| {
+                    done |= mica::button(ui, p, i18n::tr(lang, "Cancel"), None, Kind::Normal, true, 112.0)
+                        .clicked();
+                    keep |= mica::button(
+                        ui,
+                        p,
+                        i18n::tr(lang, "Keep existing"),
+                        None,
+                        Kind::Normal,
+                        true,
+                        132.0,
+                    )
+                    .clicked();
+                    replace |= mica::button(
+                        ui,
+                        p,
+                        i18n::tr(lang, "Replace all"),
+                        None,
+                        Kind::Primary,
+                        true,
+                        132.0,
+                    )
+                    .clicked();
+                });
+            },
+        );
+        if replace {
+            self.overwrite_prompt = None;
+            self.begin_extract(op.archive, op.target, op.entries, true);
+            return;
+        }
+        if keep {
+            self.overwrite_prompt = None;
+            self.begin_extract(op.archive, op.target, op.entries, false);
+            return;
+        }
+        if !open || done {
+            self.overwrite_prompt = None;
         }
     }
 
