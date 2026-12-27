@@ -1,6 +1,10 @@
 use crate::i18n::{Language, tr};
 use serde::Serialize;
 
+#[cfg(windows)]
+#[path = "../../rustyrar-shell/src/registration.rs"]
+mod shell_registration;
+
 #[derive(Debug, Clone, Serialize)]
 #[serde(rename_all = "camelCase")]
 pub struct ContextMenuStatus {
@@ -201,6 +205,7 @@ pub fn set_enabled(
 
     if !enable {
         remove_all(&hkcu);
+        shell_registration::unregister(&hkcu);
         let _ = hkcu.delete_subkey_all(r"Software\Classes\Applications\rustyrar-desktop.exe");
         return Ok(status());
     }
@@ -211,6 +216,10 @@ pub fn set_enabled(
 
     let exe_path = std::env::current_exe()
         .map_err(|e| format!("unable to resolve current executable: {e}"))?;
+    let dynamic_folder = shell_registration::register(&hkcu, &exe_path, lang.code())?;
+    if !dynamic_folder {
+        shell_registration::unregister(&hkcu);
+    }
     let exe_str = exe_path.to_string_lossy().into_owned();
     let icon_val = format!("{exe_str},0");
 
@@ -274,6 +283,9 @@ pub fn set_enabled(
     }
     // Every item on a file or a folder sits in one "RustyRAR" submenu.
     write_submenu(&hkcu, file_menu_key(), &icon_val, &items, true)?;
+    if dynamic_folder {
+        shell_registration::attach(&hkcu, &format!(r"{}\shell\extract_folder", file_menu_key()))?;
+    }
 
     // A folder holds no archive verbs: only the compress items.
     let dir_items: Vec<(&str, &str, String)> = items

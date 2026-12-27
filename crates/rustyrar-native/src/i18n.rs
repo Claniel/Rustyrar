@@ -218,6 +218,7 @@ static ES: &[(&str, &str)] = &[
     ("Exit", "Salir"),
     ("Extract Here", "Extraer aquí"),
     ("Extract to Folder", "Extraer en carpeta"),
+    ("Extract to {}", "Extraer en {}"),
     ("Smart Extract (BandiZip-style)", "Extracción inteligente (estilo BandiZip)"),
     ("Extract To...", "Extraer en..."),
     ("Test Archive", "Probar archivo"),
@@ -361,6 +362,7 @@ static TR: &[(&str, &str)] = &[
     ("Exit", "Çıkış"),
     ("Extract Here", "Buraya çıkar"),
     ("Extract to Folder", "Klasöre çıkar"),
+    ("Extract to {}", "{} klasörüne çıkar"),
     ("Smart Extract (BandiZip-style)", "Akıllı çıkarma (BandiZip tarzı)"),
     ("Extract To...", "Şuraya çıkar..."),
     ("Test Archive", "Arşivi sına"),
@@ -504,6 +506,7 @@ static DE: &[(&str, &str)] = &[
     ("Exit", "Beenden"),
     ("Extract Here", "Hier entpacken"),
     ("Extract to Folder", "In Ordner entpacken"),
+    ("Extract to {}", "Nach {} entpacken"),
     ("Smart Extract (BandiZip-style)", "Intelligentes Entpacken (BandiZip-Stil)"),
     ("Extract To...", "Entpacken nach..."),
     ("Test Archive", "Archiv prüfen"),
@@ -647,6 +650,7 @@ static FR: &[(&str, &str)] = &[
     ("Exit", "Quitter"),
     ("Extract Here", "Extraire ici"),
     ("Extract to Folder", "Extraire dans un dossier"),
+    ("Extract to {}", "Extraire dans {}"),
     ("Smart Extract (BandiZip-style)", "Extraction intelligente (style BandiZip)"),
     ("Extract To...", "Extraire vers..."),
     ("Test Archive", "Tester l'archive"),
@@ -790,6 +794,7 @@ static PT: &[(&str, &str)] = &[
     ("Exit", "Sair"),
     ("Extract Here", "Extrair aqui"),
     ("Extract to Folder", "Extrair em pasta"),
+    ("Extract to {}", "Extrair para {}"),
     ("Smart Extract (BandiZip-style)", "Extração inteligente (estilo BandiZip)"),
     ("Extract To...", "Extrair para..."),
     ("Test Archive", "Testar arquivo"),
@@ -933,6 +938,7 @@ static RU: &[(&str, &str)] = &[
     ("Exit", "Выход"),
     ("Extract Here", "Извлечь сюда"),
     ("Extract to Folder", "Извлечь в папку"),
+    ("Extract to {}", "Извлечь в {}"),
     ("Smart Extract (BandiZip-style)", "Умное извлечение (в стиле BandiZip)"),
     ("Extract To...", "Извлечь в..."),
     ("Test Archive", "Проверить архив"),
@@ -1076,6 +1082,7 @@ static ZH_HANT: &[(&str, &str)] = &[
     ("Exit", "結束"),
     ("Extract Here", "解壓縮至此"),
     ("Extract to Folder", "解壓縮至資料夾"),
+    ("Extract to {}", "解壓縮到 {}"),
     ("Smart Extract (BandiZip-style)", "智慧解壓縮（BandiZip 風格）"),
     ("Extract To...", "解壓縮至..."),
     ("Test Archive", "測試壓縮檔"),
@@ -1219,6 +1226,7 @@ static ZH_HANS: &[(&str, &str)] = &[
     ("Exit", "退出"),
     ("Extract Here", "解压到当前位置"),
     ("Extract to Folder", "解压到文件夹"),
+    ("Extract to {}", "解压到 {}"),
     ("Smart Extract (BandiZip-style)", "智能解压（BandiZip 风格）"),
     ("Extract To...", "解压到..."),
     ("Test Archive", "测试压缩包"),
@@ -1362,6 +1370,7 @@ static JA: &[(&str, &str)] = &[
     ("Exit", "終了"),
     ("Extract Here", "ここに解凍"),
     ("Extract to Folder", "フォルダに解凍"),
+    ("Extract to {}", "{} に解凍"),
     ("Smart Extract (BandiZip-style)", "スマート解凍（BandiZip 形式）"),
     ("Extract To...", "指定フォルダに解凍..."),
     ("Test Archive", "書庫をテスト"),
@@ -1479,6 +1488,24 @@ static JA: &[(&str, &str)] = &[
     ("Split to volumes:", "ボリューム分割:"),
     ("Single file", "単一ファイル"),
     ("Created {} ({}, {} volumes)", "{} を作成しました（{}、{} ボリューム）"),
+    ("System", "システム"),
+    ("System Theme", "システムのテーマ"),
+    ("Light Theme", "ライトテーマ"),
+    ("Paused", "一時停止中"),
+    ("Pause", "一時停止"),
+    ("Resume", "再開"),
+    ("Time left", "残り時間"),
+    ("Speed", "速度"),
+    ("Files", "ファイル"),
+    ("Processed", "処理済み"),
+    ("Folders", "フォルダー"),
+    ("Selected", "選択中"),
+    ("Nothing to show", "表示する項目がありません"),
+    ("Drop files or folders here", "ここにファイルやフォルダーをドロップ"),
+    ("Remove", "削除"),
+    ("Minimize", "最小化"),
+    ("Maximize", "最大化"),
+
 ];
 
 static ID: &[(&str, &str)] = &[
@@ -1492,6 +1519,7 @@ static ID: &[(&str, &str)] = &[
     ("Exit", "Keluar"),
     ("Extract Here", "Ekstrak di Sini"),
     ("Extract to Folder", "Ekstrak ke Folder"),
+    ("Extract to {}", "Ekstrak ke {}"),
     ("Smart Extract (BandiZip-style)", "Ekstrak Cerdas (gaya BandiZip)"),
     ("Extract To...", "Ekstrak ke..."),
     ("Test Archive", "Uji Arsip"),
@@ -1617,24 +1645,24 @@ static ID: &[(&str, &str)] = &[
     ("Split to volumes:", "Pecah ke volume:"),
     ("Single file", "Satu berkas"),
     ("Created {} ({}, {} volumes)", "Dibuat {} ({}, {} volume)"),
-    ("System", "システム"),
-    ("System Theme", "システムのテーマ"),
-    ("Light Theme", "ライトテーマ"),
-    ("Paused", "一時停止中"),
-    ("Pause", "一時停止"),
-    ("Resume", "再開"),
-    ("Time left", "残り時間"),
-    ("Speed", "速度"),
-    ("Files", "ファイル"),
-    ("Processed", "処理済み"),
-    ("Folders", "フォルダー"),
-    ("Selected", "選択中"),
-    ("Nothing to show", "表示する項目がありません"),
-    ("Drop files or folders here", "ここにファイルやフォルダーをドロップ"),
-    ("Remove", "削除"),
-    ("Minimize", "最小化"),
-    ("Maximize", "最大化"),
-
+    ("System", "Sistem"),
+    ("System Theme", "Tema Sistem"),
+    ("Light Theme", "Tema Terang"),
+    ("Paused", "Dijeda"),
+    ("Pause", "Jeda"),
+    ("Resume", "Lanjutkan"),
+    ("Time left", "Sisa waktu"),
+    ("Speed", "Kecepatan"),
+    ("Files", "Berkas"),
+    ("Processed", "Diproses"),
+    ("Folders", "Folder"),
+    ("Selected", "Dipilih"),
+    ("Nothing to show", "Tidak ada yang ditampilkan"),
+    ("Drop files or folders here", "Letakkan berkas atau folder di sini"),
+    ("Remove", "Hapus"),
+    ("Minimize", "Minimalkan"),
+    ("Maximize", "Maksimalkan"),
+    ("Archive created. The original files were not deleted.", "Arsip dibuat. Berkas asli tidak dihapus.")
 ];
 
 #[cfg(test)]
@@ -1659,6 +1687,27 @@ mod tests {
     #[test]
     fn english_returns_the_key() {
         assert_eq!(tr(Language::En, "Open Archive"), "Open Archive");
+    }
+
+    #[test]
+    fn chinese_context_menu_labels() {
+        for (key, traditional, simplified) in [
+            (
+                "Compress with RustyRAR",
+                "使用 RustyRAR 壓縮",
+                "使用 RustyRAR 压缩",
+            ),
+            ("Open with RustyRAR", "以 RustyRAR 開啟", "用 RustyRAR 打开"),
+            ("Extract Here", "解壓縮至此", "解压到当前位置"),
+            (
+                "Extract to Folder",
+                "解壓縮至資料夾",
+                "解压到文件夹",
+            ),
+        ] {
+            assert_eq!(tr(Language::ZhHant, key), traditional);
+            assert_eq!(tr(Language::ZhHans, key), simplified);
+        }
     }
 
     #[test]

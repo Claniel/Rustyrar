@@ -2693,7 +2693,20 @@ impl eframe::App for RustyRarApp {
 }
 
 fn main() -> eframe::Result<()> {
-    let mode = parse_launch_mode();
+    let mode = if std::env::args_os().nth(1).as_deref()
+        == Some(std::ffi::OsStr::new("--choose-extract-folder"))
+    {
+        let Some(archive) = std::env::args_os().nth(2) else { return Ok(()) };
+        let Some(dir) = dialogs::pick_folder_dialog(RustyRarApp::load_language(), "Select Extract Folder") else {
+            return Ok(());
+        };
+        LaunchMode::QuickExtract {
+            archive: PathBuf::from(archive),
+            target: ExtractTarget::Custom(dir),
+        }
+    } else {
+        parse_launch_mode()
+    };
     let is_quick = matches!(
         mode,
         LaunchMode::QuickExtract { .. }

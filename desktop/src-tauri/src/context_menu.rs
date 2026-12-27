@@ -1,5 +1,14 @@
 use serde::Serialize;
 
+// Share the native desktop's translations and Windows UI language detection.
+#[allow(dead_code)]
+#[path = "../../../crates/rustyrar-native/src/i18n.rs"]
+mod i18n;
+
+#[cfg(windows)]
+#[path = "../../../crates/rustyrar-shell/src/registration.rs"]
+mod shell_registration;
+
 #[derive(Debug, Clone, Serialize)]
 #[serde(rename_all = "camelCase")]
 pub struct ContextMenuStatus {
@@ -71,6 +80,7 @@ pub fn set_enabled(enable: bool) -> Result<ContextMenuStatus, String> {
     let hkcu = RegKey::predef(HKEY_CURRENT_USER);
 
     if !enable {
+        shell_registration::unregister(&hkcu);
         let _ = hkcu.delete_subkey_all(r"Software\Classes\*\shell\RustyRAR.Compress");
         let _ = hkcu.delete_subkey_all(r"Software\Classes\Directory\shell\RustyRAR.Compress");
         let _ = hkcu.delete_subkey_all(r"Software\Classes\Applications\rustyrar-desktop.exe");
@@ -85,6 +95,11 @@ pub fn set_enabled(enable: bool) -> Result<ContextMenuStatus, String> {
         .map_err(|e| format!("unable to resolve current executable: {e}"))?;
     let exe_str = exe_path.to_string_lossy().into_owned();
     let icon_val = format!("{exe_str},0");
+    let language = i18n::Language::detect();
+    let dynamic_folder = shell_registration::register(&hkcu, &exe_path, language.code())?;
+    if !dynamic_folder {
+        shell_registration::unregister(&hkcu);
+    }
 
     // Old flat entries would show up next to the submenu, so drop them first.
     remove_legacy(&hkcu);
@@ -93,7 +108,7 @@ pub fn set_enabled(enable: bool) -> Result<ContextMenuStatus, String> {
         .create_subkey(r"Software\Classes\*\shell\RustyRAR.Compress")
         .map_err(|e| format!("registry write error: {e}"))?;
     compress_file
-        .set_value("", &"Compress with RustyRAR")
+        .set_value("", &i18n::tr(language, "Compress with RustyRAR"))
         .map_err(|e| e.to_string())?;
     compress_file
         .set_value("Icon", &icon_val)
@@ -109,7 +124,7 @@ pub fn set_enabled(enable: bool) -> Result<ContextMenuStatus, String> {
         .create_subkey(r"Software\Classes\Directory\shell\RustyRAR.Compress")
         .map_err(|e| e.to_string())?;
     compress_dir
-        .set_value("", &"Compress with RustyRAR")
+        .set_value("", &i18n::tr(language, "Compress with RustyRAR"))
         .map_err(|e| e.to_string())?;
     compress_dir
         .set_value("Icon", &icon_val)
@@ -162,17 +177,17 @@ pub fn set_enabled(enable: bool) -> Result<ContextMenuStatus, String> {
         for (key, label, cmd) in [
             (
                 "open",
-                "Open with RustyRAR",
+                i18n::tr(language, "Open with RustyRAR"),
                 format!("\"{exe_str}\" \"%1\""),
             ),
             (
                 "extract_here",
-                "Extract Here",
+                i18n::tr(language, "Extract Here"),
                 format!("\"{exe_str}\" extract --here \"%1\""),
             ),
             (
                 "extract_folder",
-                "Extract to Folder",
+                i18n::tr(language, "Extract to Folder"),
                 format!("\"{exe_str}\" extract --to-folder \"%1\""),
             ),
         ] {
@@ -180,6 +195,13 @@ pub fn set_enabled(enable: bool) -> Result<ContextMenuStatus, String> {
             let (item, _) = hkcu.create_subkey(&item_key).map_err(|e| e.to_string())?;
             item.set_value("MUIVerb", &label)
                 .map_err(|e| e.to_string())?;
+            if key == "extract_folder" {
+                if dynamic_folder {
+                    shell_registration::attach(&hkcu, &item_key)?;
+                } else {
+                    let _ = item.delete_value("ExplorerCommandHandler");
+                }
+            }
             item.set_value("Icon", &icon_val)
                 .map_err(|e| e.to_string())?;
             let (item_cmd, _) = hkcu

@@ -152,9 +152,13 @@ npm install
 npm run build
 cd ..
 cargo test --workspace
-cargo build --release -p rustyrar-cli -p rustyrar-desktop
+cargo build --release -p rustyrar-cli -p rustyrar-desktop -p rustyrar-shell
 makensis scripts\installer.nsi
 ```
+
+Keep `rustyrar_shell.dll` beside `rustyrar-desktop.exe` for the dynamic
+Extract to Folder menu label. The installer registers the DLL when the
+Explorer context menu component is selected.
 
 Builds made with the GNU toolchain (`x86_64-pc-windows-gnu`) may need
 `libwinpthread-1.dll`. The installer script detects this and bundles the DLL.

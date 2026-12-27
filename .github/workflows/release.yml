@@ -41,6 +41,9 @@ jobs:
       - name: Build rustyrar-cli
         run: cargo build --release -p rustyrar-cli
 
+      - name: Build Explorer command DLL
+        run: cargo build --release -p rustyrar-shell
+
       - name: Build rustyrar-native
         run: cargo build --release --manifest-path crates/rustyrar-native/Cargo.toml
 
