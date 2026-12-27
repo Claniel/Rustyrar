@@ -404,6 +404,56 @@ fn existing_archive_is_replaced_only_when_the_new_one_is_complete() {
     }
 }
 
+#[test]
+fn archive_inside_its_own_input_folder_is_not_added_to_itself() {
+    for format in [
+        ArchiveFormat::Zip,
+        ArchiveFormat::SevenZ,
+        ArchiveFormat::Tar,
+        ArchiveFormat::TarGz,
+        ArchiveFormat::TarZst,
+    ] {
+        let tmp = TempDir::new().unwrap();
+        let folder = tmp.path().join("folder");
+        let name = format!("out.{}", format.extension());
+        fs::create_dir_all(folder.join("sub")).unwrap();
+        fs::write(folder.join("a.txt"), b"a").unwrap();
+        fs::write(folder.join("sub").join(&name), b"same name, other file").unwrap();
+        let output = folder.join(&name);
+
+        for _ in 0..2 {
+            create_archive(
+                &CreateOptions {
+                    inputs: vec![folder.clone()],
+                    output_path: output.clone(),
+                    format,
+                    level: CompressionLevel::Normal,
+                    password: None,
+                    threads: 2,
+                    volume_size: None,
+                },
+                &ProgressTracker::noop("create"),
+                &CancelToken::new(),
+            )
+            .unwrap();
+        }
+
+        let listing = list_archive(&output, None).unwrap();
+        let mut files: Vec<_> = listing
+            .entries
+            .iter()
+            .filter(|e| !e.is_dir)
+            .map(|e| e.path.clone())
+            .collect();
+        files.sort();
+        assert_eq!(
+            files,
+            ["folder/a.txt".to_owned(), format!("folder/sub/{name}")],
+            "{format:?}"
+        );
+    }
+}
+
 #[cfg(unix)]
 #[test]
 fn replacing_an_archive_keeps_its_mode_and_symlink() {
@@ -438,6 +488,35 @@ fn replacing_an_archive_keeps_its_mode_and_symlink() {
         fs::metadata(&real).unwrap().permissions().mode() & 0o777,
         0o640
     );
+}
+
+#[cfg(unix)]
+#[test]
+fn new_archive_is_created_through_a_dangling_symlink() {
+    let tmp = TempDir::new().unwrap();
+    let inputs = seed_sample_tree(tmp.path());
+    let real_dir = tmp.path().join("real");
+    fs::create_dir(&real_dir).unwrap();
+    let link = tmp.path().join("link.zip");
+    std::os::unix::fs::symlink("real/new.zip", &link).unwrap();
+
+    create_archive(
+        &CreateOptions {
+            inputs,
+            output_path: link.clone(),
+            format: ArchiveFormat::Zip,
+            level: CompressionLevel::Normal,
+            password: None,
+            threads: 2,
+            volume_size: None,
+        },
+        &ProgressTracker::noop("create"),
+        &CancelToken::new(),
+    )
+    .unwrap();
+
+    assert!(fs::symlink_metadata(&link).unwrap().is_symlink());
+    assert!(real_dir.join("new.zip").is_file());
 }
 
 #[test]

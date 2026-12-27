@@ -72,7 +72,7 @@ pub fn create_7z(
 ) -> Result<OperationSummary, RustyRarError> {
     cancel.check()?;
 
-    let (items, total_bytes) = collect_input_items(inputs)?;
+    let (items, total_bytes) = collect_input_items(inputs, output_path)?;
     let file_count = items.iter().filter(|i| !i.is_dir).count() as u64;
     tracker.set_totals(file_count, total_bytes);
 

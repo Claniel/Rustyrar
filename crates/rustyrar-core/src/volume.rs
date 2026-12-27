@@ -871,7 +871,12 @@ fn create_temp_beside(output_path: &Path) -> Result<(PathBuf, NamedTempFile), Ru
     let target = if existing.is_some() {
         fs::canonicalize(output_path)?
     } else {
-        output_path.to_path_buf()
+        // The file does not exist yet, but the path can still be a symlink to it.
+        let mut path = output_path.to_path_buf();
+        while let Ok(link) = fs::read_link(&path) {
+            path = path.parent().unwrap_or_else(|| Path::new("")).join(link);
+        }
+        path
     };
     let dir = target
         .parent()
@@ -880,9 +885,12 @@ fn create_temp_beside(output_path: &Path) -> Result<(PathBuf, NamedTempFile), Ru
 
     let mut builder = tempfile::Builder::new();
     builder.prefix(".rustyrar-").suffix(".tmp");
-    // Temporary files are private by default. Use the normal mode for a new archive.
+    // Temporary files are private by default. Use the normal mode for a new archive, but keep a
+    // replacement private until it gets the mode of the old archive.
     #[cfg(unix)]
-    builder.permissions(std::os::unix::fs::PermissionsExt::from_mode(0o666));
+    if existing.is_none() {
+        builder.permissions(std::os::unix::fs::PermissionsExt::from_mode(0o666));
+    }
     let file = builder.tempfile_in(dir)?;
     #[cfg(unix)]
     if let Some(meta) = existing {
