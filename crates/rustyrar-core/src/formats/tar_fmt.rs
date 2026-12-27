@@ -133,7 +133,7 @@ pub fn create_tar_or_gz(
             })
         }
         ArchiveFormat::Tar | ArchiveFormat::TarGz => {
-            let (items, total_bytes) = collect_input_items(inputs, output_path)?;
+            let (items, total_bytes) = collect_input_items(inputs, output_path, volume_size)?;
             let file_count = items.iter().filter(|i| !i.is_dir).count() as u64;
             tracker.set_totals(file_count, total_bytes);
 
