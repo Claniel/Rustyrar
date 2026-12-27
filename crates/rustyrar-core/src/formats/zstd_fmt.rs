@@ -139,10 +139,15 @@ pub fn extract_zst(
     tracker.set_totals(1, vol_set.total_size);
     tracker.set_current_file(&out_name);
 
+    let is_new = !target.exists();
     let mut decoder =
         zstd::stream::read::Decoder::new(BufReader::new(MultiVolumeReader::open(&vol_set)?))?;
     let mut writer = TrackedWriter::new(BufWriter::new(File::create(&target)?), tracker, cancel);
-    io::copy(&mut decoder, &mut writer)?;
+    let copy_res = io::copy(&mut decoder, &mut writer);
+    if copy_res.is_err() && cancel.is_cancelled() && is_new {
+        let _ = fs::remove_file(&target);
+    }
+    copy_res?;
     writer.flush()?;
 
     tracker.inc_files(1);

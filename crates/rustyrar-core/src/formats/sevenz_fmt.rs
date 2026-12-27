@@ -154,7 +154,9 @@ pub fn extract_7z(
     let dest_owned = dest_dir.to_path_buf();
     let selected_owned = selected.to_vec();
 
-    reader
+    let mut partial_paths: Vec<std::path::PathBuf> = Vec::new();
+
+    let fe_result = reader
         .for_each_entries(|entry, r| {
             if cancel.is_cancelled() {
                 return Err(sevenz_rust::Error::other("operation cancelled"));
@@ -187,6 +189,10 @@ pub fn extract_7z(
                     target.display()
                 )));
             }
+            let is_new = !target.exists();
+            if is_new {
+                partial_paths.push(target.clone());
+            }
 
             let mut writer =
                 TrackedWriter::new(BufWriter::new(File::create(&target)?), tracker, cancel);
@@ -201,7 +207,14 @@ pub fn extract_7z(
             } else {
                 map_7z_error(e, password.is_some())
             }
-        })?;
+        });
+
+    if let Err(_) = &fe_result {
+        for p in &partial_paths {
+            let _ = fs::remove_file(p);
+        }
+    }
+    fe_result?;
 
     tracker.finish();
     let snap = tracker.snapshot();

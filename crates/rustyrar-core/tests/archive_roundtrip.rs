@@ -441,6 +441,69 @@ fn replacing_an_archive_keeps_its_mode_and_symlink() {
 }
 
 #[test]
+fn extraction_cancel_leaves_no_partial_files() {
+    let tmp = TempDir::new().unwrap();
+    let input = tmp.path().join("big.bin");
+    fs::write(&input, vec![7u8; 8 * 1024 * 1024]).unwrap();
+
+    for format in [
+        ArchiveFormat::Zip,
+        ArchiveFormat::SevenZ,
+        ArchiveFormat::Tar,
+        ArchiveFormat::TarGz,
+        ArchiveFormat::TarZst,
+        ArchiveFormat::Gz,
+        ArchiveFormat::Zst,
+    ] {
+        let cancel = CancelToken::new();
+        let archive_path = tmp.path().join(format!("big.{}", format.extension()));
+        create_archive(
+            &CreateOptions {
+                inputs: vec![input.clone()],
+                output_path: archive_path.clone(),
+                format,
+                level: CompressionLevel::Normal,
+                password: None,
+                threads: 1,
+                volume_size: None,
+            },
+            &ProgressTracker::noop("create"),
+            &cancel,
+        )
+        .unwrap();
+
+        let out_dir = tmp.path().join(format!("out_{:?}", format));
+        let cancel2 = CancelToken::new();
+        let trigger = cancel2.clone();
+        std::thread::spawn(move || {
+            std::thread::sleep(std::time::Duration::from_millis(5));
+            trigger.cancel();
+        });
+        let res = extract_archive(
+            &ExtractOptions {
+                archive_path: archive_path.clone(),
+                target: ExtractTarget::Custom(out_dir.clone()),
+                password: None,
+                selected_entries: vec![],
+                overwrite: true,
+            },
+            1,
+            &ProgressTracker::noop("extract"),
+            &cancel2,
+        );
+        assert!(matches!(res, Err(RustyRarError::Cancelled)), "{format:?}: {res:?}");
+
+        // The single extracted file must not be left behind (partially or fully).
+        let expected = out_dir.join("big.bin");
+        assert!(
+            !expected.exists(),
+            "{format:?}: partial file left behind at {}",
+            expected.display()
+        );
+    }
+}
+
+#[test]
 fn pause_resume_and_eta_snapshot_work() {
     let cancel = CancelToken::new();
     let tracker = ProgressTracker::new("extract", 2, 1024 * 1024 * 10, |_| {});

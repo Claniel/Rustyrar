@@ -16,7 +16,7 @@ pub use model::{
 };
 pub use ops::{
     create_archive, extract_archive, list_archive, preview_entry, resolve_extract_destination,
-    test_archive,
+    test_archive, zip_bomb_ratio,
 };
 pub use progress::{CancelToken, ProgressEvent, ProgressTracker};
 pub use security::{normalize_archive_entry_path, sanitize_extract_path};

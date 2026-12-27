@@ -283,6 +283,8 @@ pub fn extract_zip(
     let vol_set = resolve_volume_set(archive_path)?;
     fs::create_dir_all(dest_dir)?;
 
+    let mut partial_guard = super::PartialFileGuard::new(cancel.clone());
+
     let mut index_archive = ZipArchive::new(BufReader::new(MultiVolumeReader::open(&vol_set)?))?;
     let mut file_indices: Vec<usize> = Vec::new();
     let mut total_bytes = 0u64;
@@ -322,6 +324,9 @@ pub fn extract_zip(
             }
             if target.exists() && !overwrite {
                 return Err(RustyRarError::AlreadyExists(target.display().to_string()));
+            }
+            if !target.exists() {
+                partial_guard.track(target.clone());
             }
             total_bytes = total_bytes.saturating_add(size);
             file_indices.push(i);
@@ -391,6 +396,7 @@ pub fn extract_zip(
             .try_for_each(|result| result)
     })?;
 
+    partial_guard.disarm();
     tracker.finish();
     let snap = tracker.snapshot();
     Ok(OperationSummary {

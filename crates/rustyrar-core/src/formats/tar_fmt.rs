@@ -219,9 +219,14 @@ pub fn extract_tar(
             }
             tracker.set_totals(1, vol_set.total_size);
             tracker.set_current_file(&out_name);
+            let is_new = !target.exists();
             let mut decoder = GzDecoder::new(BufReader::new(MultiVolumeReader::open(&vol_set)?));
             let mut out = TrackedWriter::new(BufWriter::new(File::create(&target)?), tracker, cancel);
-            io::copy(&mut decoder, &mut out)?;
+            let copy_res = io::copy(&mut decoder, &mut out);
+            if copy_res.is_err() && cancel.is_cancelled() && is_new {
+                let _ = fs::remove_file(&target);
+            }
+            copy_res?;
             out.flush()?;
             tracker.inc_files(1);
             tracker.finish();
@@ -322,9 +327,14 @@ fn extract_tar_stream<R: Read>(
         if target.exists() && !overwrite {
             return Err(RustyRarError::AlreadyExists(target.display().to_string()));
         }
+        let is_new = !target.exists();
 
         let mut writer = TrackedWriter::new(BufWriter::new(File::create(&target)?), tracker, cancel);
-        io::copy(&mut entry, &mut writer)?;
+        let copy_res = io::copy(&mut entry, &mut writer);
+        if copy_res.is_err() && is_new {
+            let _ = fs::remove_file(&target);
+        }
+        copy_res?;
         writer.flush()?;
         tracker.inc_files(1);
     }
