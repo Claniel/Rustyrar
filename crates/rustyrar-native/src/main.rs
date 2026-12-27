@@ -3727,6 +3727,18 @@ impl RustyRarApp {
             return;
         };
         ui.label(RichText::new(text).size(13.0).color(color));
+        if self.update_error.is_some() {
+            let url = self
+                .update_info
+                .as_ref()
+                .map(|i| i.release_url.clone())
+                .unwrap_or_else(|| "https://github.com/Sujalx77/Rustyrar/releases".to_owned());
+            let open = i18n::tr(lang, "Open release page");
+            if mica::button(ui, p, open, None, Kind::Normal, true, 0.0).clicked() {
+                updater::open_url(&url);
+            }
+            return;
+        }
         let Some(info) = self.update_info.clone().filter(|i| i.update_available && !self.update_checking) else {
             return;
         };
@@ -3738,6 +3750,12 @@ impl RustyRarApp {
                     Err(e) => self.update_error = Some(e),
                 }
             }
+        }
+        // Manual download that does not use the in-app downloader.
+        let release_url = info.release_url.clone();
+        let manual = i18n::tr(lang, "Download from GitHub");
+        if mica::button(ui, p, manual, None, Kind::Normal, true, 0.0).clicked() {
+            updater::open_url(&release_url);
         }
     }
 }
