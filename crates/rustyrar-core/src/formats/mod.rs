@@ -61,10 +61,12 @@ pub struct InputItem {
 /// Recursively scan input paths with `walkdir` into clean relative archive entries.
 ///
 /// An older archive at `output_path` is skipped when it is inside one of the input folders, so it
-/// is not packed into the archive that replaces it.
+/// is not packed into the archive that replaces it. A split archive is written to numbered parts
+/// and does not replace that file, so the file is kept.
 pub fn collect_input_items(
     inputs: &[PathBuf],
     output_path: &Path,
+    volume_size: Option<u64>,
 ) -> Result<(Vec<InputItem>, u64), RustyRarError> {
     if inputs.is_empty() {
         return Err(RustyRarError::InvalidInput(
@@ -72,7 +74,10 @@ pub fn collect_input_items(
         ));
     }
 
-    let old_archive = fs::canonicalize(output_path).ok();
+    let old_archive = match volume_size {
+        Some(_) => None,
+        None => fs::canonicalize(output_path).ok(),
+    };
     let mut items = Vec::new();
     let mut seen = HashSet::new();
     let mut total_bytes = 0u64;

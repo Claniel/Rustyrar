@@ -806,9 +806,6 @@ impl ArchiveSink {
                 })
             }
             None => {
-                if let Some(parent) = output_path.parent().filter(|p| !p.as_os_str().is_empty()) {
-                    fs::create_dir_all(parent)?;
-                }
                 let (target, file) = create_temp_beside(output_path)?;
                 Ok(Self::Single {
                     path: output_path.to_path_buf(),
@@ -882,6 +879,7 @@ fn create_temp_beside(output_path: &Path) -> Result<(PathBuf, NamedTempFile), Ru
         .parent()
         .filter(|p| !p.as_os_str().is_empty())
         .unwrap_or_else(|| Path::new("."));
+    fs::create_dir_all(dir)?;
 
     let mut builder = tempfile::Builder::new();
     builder.prefix(".rustyrar-").suffix(".tmp");

@@ -454,6 +454,47 @@ fn archive_inside_its_own_input_folder_is_not_added_to_itself() {
     }
 }
 
+#[test]
+fn split_archive_keeps_an_input_file_with_its_base_name() {
+    for format in [
+        ArchiveFormat::Zip,
+        ArchiveFormat::SevenZ,
+        ArchiveFormat::Tar,
+        ArchiveFormat::TarGz,
+        ArchiveFormat::TarZst,
+    ] {
+        let tmp = TempDir::new().unwrap();
+        let folder = tmp.path().join("folder");
+        let name = format!("out.{}", format.extension());
+        fs::create_dir(&folder).unwrap();
+        fs::write(folder.join(&name), b"not replaced by the parts").unwrap();
+
+        let summary = create_archive(
+            &CreateOptions {
+                inputs: vec![folder.clone()],
+                output_path: folder.join(&name),
+                format,
+                level: CompressionLevel::Normal,
+                password: None,
+                threads: 2,
+                volume_size: Some(4096),
+            },
+            &ProgressTracker::noop("create"),
+            &CancelToken::new(),
+        )
+        .unwrap();
+
+        let listing = list_archive(&summary.output_path, None).unwrap();
+        assert!(
+            listing
+                .entries
+                .iter()
+                .any(|e| e.path == format!("folder/{name}")),
+            "{format:?}"
+        );
+    }
+}
+
 #[cfg(unix)]
 #[test]
 fn replacing_an_archive_keeps_its_mode_and_symlink() {
@@ -495,8 +536,6 @@ fn replacing_an_archive_keeps_its_mode_and_symlink() {
 fn new_archive_is_created_through_a_dangling_symlink() {
     let tmp = TempDir::new().unwrap();
     let inputs = seed_sample_tree(tmp.path());
-    let real_dir = tmp.path().join("real");
-    fs::create_dir(&real_dir).unwrap();
     let link = tmp.path().join("link.zip");
     std::os::unix::fs::symlink("real/new.zip", &link).unwrap();
 
@@ -516,7 +555,7 @@ fn new_archive_is_created_through_a_dangling_symlink() {
     .unwrap();
 
     assert!(fs::symlink_metadata(&link).unwrap().is_symlink());
-    assert!(real_dir.join("new.zip").is_file());
+    assert!(tmp.path().join("real/new.zip").is_file());
 }
 
 #[test]
