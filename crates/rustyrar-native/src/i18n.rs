@@ -16,10 +16,11 @@ pub enum Language {
     ZhHans,
     Ja,
     Id,
+    Uk,
 }
 
 impl Language {
-    pub const ALL: [Language; 11] = [
+    pub const ALL: [Language; 12] = [
         Language::En,
         Language::Es,
         Language::Tr,
@@ -31,6 +32,7 @@ impl Language {
         Language::ZhHans,
         Language::Ja,
         Language::Id,
+        Language::Uk,
     ];
 
     /// Stable code stored in `native_settings.json`.
@@ -47,6 +49,7 @@ impl Language {
             Language::ZhHans => "zh-hans",
             Language::Ja => "ja",
             Language::Id => "id",
+            Language::Uk => "uk",
         }
     }
 
@@ -64,6 +67,7 @@ impl Language {
             Language::ZhHans => "简体中文",
             Language::Ja => "日本語",
             Language::Id => "Bahasa Indonesia",
+            Language::Uk => "Українська",
         }
     }
 
@@ -169,6 +173,7 @@ fn windows_ui_language() -> Option<&'static str> {
         0x19 => "ru",
         0x11 => "ja",
         0x21 => "id",
+        0x22 => "uk",
         _ => "en",
     })
 }
@@ -190,6 +195,7 @@ pub fn tr<'a>(lang: Language, key: &'a str) -> &'a str {
         Language::ZhHans => ZH_HANS,
         Language::Ja => JA,
         Language::Id => ID,
+        Language::Uk => UK,
     };
     match table.iter().find(|(en, _)| *en == key) {
         Some((_, translated)) => translated,
@@ -211,6 +217,149 @@ pub fn trf(lang: Language, key: &str, args: &[&str]) -> String {
     }
     out
 }
+
+static UK: &[(&str, &str)] = &[
+    ("File", "Файл"),
+    ("Options", "Параметри"),
+    ("Exit", "Вийти"),
+    ("Extract Here", "Розпакувати тут"),
+    ("Extract to Folder", "Розпакувати в папку"),
+    ("Extract to {}", "Розпакувати до {}"),
+    ("Smart Extract (BandiZip-style)", "Розумне розпакування (як у BandiZip)"),
+    ("Extract To...", "Розпакувати до…"),
+    ("Test Archive", "Перевірити архів"),
+    ("Compress to 7Z", "Стиснути у 7Z"),
+    ("Add to Archive...", "Додати до архіву…"),
+    ("Compress to RAR", "Стиснути у RAR"),
+    ("Compress and delete original", "Стиснути й видалити оригінал"),
+    ("RustyRAR — Testing", "RustyRAR — перевірка"),
+    ("Clear Current View", "Очистити поточний перегляд"),
+    ("Dark Theme", "Темна тема"),
+    ("GitHub Repository", "Репозиторій на GitHub"),
+    ("Add", "Додати"),
+    ("Open", "Відкрити"),
+    ("Extract To", "Розпакувати до"),
+    ("Smart", "Розумне"),
+    ("Test", "Перевірити"),
+    ("Find", "Знайти"),
+    ("Info", "Інформація"),
+    ("Settings", "Налаштування"),
+    ("Settings*", "Налаштування*"),
+    ("Here (single root item)", "Тут (один елемент у корені)"),
+    ("New subfolder (multiple items)", "Нова підпапка (кілька елементів)"),
+    ("Custom", "Власний"),
+    ("Smart Extract → {}", "Розумне розпакування → {}"),
+    ("Drop an archive here or click Open...", "Перетягни сюди архів або натисни «Відкрити»…"),
+    ("Filter entries...", "Фільтрувати вміст…"),
+    ("Total {} folders and {} files  •  {} unpacked ({} packed, {})", "Усього: папок — {}, файлів — {} • розпаковано — {} (стиснуто — {}, {})"),
+    ("RustyRAR v{} by Sujalx7", "RustyRAR v{} від Sujalx7"),
+    ("RustyRAR v{}  •  ZIP / RAR / 7Z / TAR / ZST  •  Zero WebView2", "RustyRAR v{} • ZIP / RAR / 7Z / TAR / ZST • без WebView2"),
+    ("Made by Sujal🌸", "Автор: Sujal🌸"),
+    ("Name", "Назва"),
+    ("Size", "Розмір"),
+    ("Type", "Тип"),
+    ("Packed", "Стиснуто"),
+    ("Ratio", "Коефіцієнт"),
+    ("Modified", "Змінено"),
+    ("Method", "Метод"),
+    ("File folder", "Папка"),
+    ("{} File", "Файл {}"),
+    ("Drop an archive here to open", "Перетягни сюди архів, щоб відкрити його"),
+    ("Supports ZIP, RAR (extract), 7Z, TAR, TAR.GZ, TAR.ZST, GZ, and ZST", "Підтримуються ZIP, RAR (розпакування), 7Z, TAR, TAR.GZ, TAR.ZST, GZ і ZST"),
+    ("Open Archive", "Відкрити архів"),
+    ("Create Archive", "Створити архів"),
+    ("Add Files", "Додати файли"),
+    ("Add Folder", "Додати папку"),
+    ("Clear", "Очистити"),
+    ("No files or folders selected.", "Не вибрано файлів або папок."),
+    ("Format:", "Формат:"),
+    ("Using external Rar.exe: {}", "Використовується зовнішній Rar.exe: {}"),
+    ("Creating .rar requires WinRAR's external Rar.exe.", "Для створення .rar потрібен зовнішній Rar.exe з WinRAR."),
+    ("Configure in Settings", "Налаштувати в параметрах"),
+    ("Compression:", "Стиснення:"),
+    ("Store", "Без стиснення"),
+    ("Fast", "Швидке"),
+    ("Normal", "Звичайне"),
+    ("Max", "Максимальне"),
+    ("Password (optional):", "Пароль (необов’язково):"),
+    ("Select Folder to Compress", "Вибрати папку для стиснення"),
+    ("Select Extract Folder", "Вибрати папку для розпакування"),
+    ("Color theme:", "Колірна тема:"),
+    ("Dark", "Темна"),
+    ("Light", "Світла"),
+    ("Language:", "Мова:"),
+    ("External RAR Encoder (optional, Total Commander style)", "Зовнішній засіб створення RAR (необов’язково, як у Total Commander)"),
+    ("Point to WinRAR's Rar.exe to enable creating .rar archives without bundling proprietary code.", "Вкажи шлях до Rar.exe з WinRAR, щоб створювати архіви .rar без включення пропрієтарного коду."),
+    ("Browse...", "Огляд…"),
+    ("Auto-detect", "Визначити автоматично"),
+    ("Rar.exe not found in default WinRAR paths or PATH.", "Rar.exe не знайдено у стандартних папках WinRAR або в PATH."),
+    ("Status: Rar.exe found — creating .rar archives is enabled.", "Стан: Rar.exe знайдено — створення архівів .rar доступне."),
+    ("Status: Not configured (extracting .rar still works built-in).", "Стан: не налаштовано (вбудоване розпакування .rar працює)."),
+    ("Windows Explorer right-click menu (HKCU, no admin)", "Контекстне меню Провідника Windows (HKCU, без прав адміністратора)"),
+    ("Updates", "Оновлення"),
+    ("Current: v{}", "Поточна версія: v{}"),
+    ("Check now", "Перевірити зараз"),
+    ("Checking GitHub Releases...", "Перевірка випусків на GitHub…"),
+    ("New version v{} available!", "Доступна нова версія v{}!"),
+    ("Download & Install Update", "Завантажити й установити оновлення"),
+    ("You are on the latest version.", "У тебе найновіша версія."),
+    ("About RustyRAR by Sujalx7 —", "Про RustyRAR від Sujalx7 —"),
+    ("Operation cancelled", "Операцію скасовано"),
+    ("Archive created. The original files were not deleted.", "Архів створено. Оригінальні файли не видалено."),
+    ("Cancel", "Скасувати"),
+    ("Close", "Закрити"),
+    ("Output: {}", "Результат: {}"),
+    ("Closes in {}s", "Закриється через {} с"),
+    ("RustyRAR — Creating Archive", "RustyRAR — створення архіву"),
+    ("RustyRAR — Extracting", "RustyRAR — розпакування"),
+    ("Opened {} ({} files)", "Відкрито {} (файлів: {})"),
+    ("Extracting {}...", "Розпакування {}…"),
+    ("Extracted {} files ({}) in {}s", "Розпаковано файлів: {} ({}) за {} с"),
+    ("Creating {}...", "Створення {}…"),
+    ("Created {} ({} files, {}) in {}s", "Створено {} (файлів: {}, {}) за {} с"),
+    ("Testing archive integrity...", "Перевірка цілісності архіву…"),
+    ("Created {} ({})", "Створено {} ({})"),
+    ("Integrity OK: {} files verified ({})", "Цілісність підтверджено: перевірено файлів — {} ({})"),
+    ("Save Archive — RustyRAR", "Зберегти архів — RustyRAR"),
+    ("Open Archive — RustyRAR", "Відкрити архів — RustyRAR"),
+    ("Select WinRAR Rar.exe", "Вибрати Rar.exe з WinRAR"),
+    ("Select Files to Compress", "Вибрати файли для стиснення"),
+    ("Supported Archives", "Підтримувані архіви"),
+    ("All Files", "Усі файли"),
+    ("Archive", "Архів"),
+    ("Archives", "Архіви"),
+    ("All files", "Усі файли"),
+    ("Compress with RustyRAR", "Стиснути за допомогою RustyRAR"),
+    ("Open with RustyRAR", "Відкрити за допомогою RustyRAR"),
+    ("Extract Here (RustyRAR)", "Розпакувати тут (RustyRAR)"),
+    ("Extract to Folder (RustyRAR)", "Розпакувати в папку (RustyRAR)"),
+    ("Windows Explorer context menu is available only on Windows.", "Контекстне меню Провідника Windows доступне лише у Windows."),
+    ("Password required", "Потрібен пароль"),
+    ("Enter the password for {}", "Введи пароль для {}"),
+    ("Incorrect password. Try again.", "Неправильний пароль. Спробуй ще раз."),
+    ("Show password", "Показати пароль"),
+    ("OK", "Гаразд"),
+    ("Split to volumes:", "Розділити на томи:"),
+    ("Single file", "Один файл"),
+    ("Created {} ({}, {} volumes)", "Створено {} ({}, томів: {})"),
+    ("System", "Системна"),
+    ("System Theme", "Системна тема"),
+    ("Light Theme", "Світла тема"),
+    ("Paused", "Призупинено"),
+    ("Pause", "Призупинити"),
+    ("Resume", "Продовжити"),
+    ("Time left", "Залишилося часу"),
+    ("Speed", "Швидкість"),
+    ("Files", "Файли"),
+    ("Processed", "Оброблено"),
+    ("Folders", "Папки"),
+    ("Selected", "Вибрано"),
+    ("Nothing to show", "Немає даних для відображення"),
+    ("Drop files or folders here", "Перетягни сюди файли або папки"),
+    ("Remove", "Видалити"),
+    ("Minimize", "Згорнути"),
+    ("Maximize", "Розгорнути"),
+];
 
 static ES: &[(&str, &str)] = &[
     ("File", "Archivo"),
@@ -1681,6 +1830,7 @@ mod tests {
             (Language::ZhHans, ZH_HANS),
             (Language::Ja, JA),
             (Language::Id, ID),
+            (Language::Uk, UK),
         ]
     }
 
@@ -1776,6 +1926,8 @@ mod tests {
         assert_eq!(Language::from_code("id-ID"), Some(Language::Id));
         assert_eq!(Language::from_code("in_ID.UTF-8"), Some(Language::Id));
         assert_eq!(Language::from_code("in-ID"), Some(Language::Id));
+        assert_eq!(Language::from_code("uk-UA"), Some(Language::Uk));
+        assert_eq!(Language::from_code("uk_UA.UTF-8"), Some(Language::Uk));
         assert_eq!(Language::from_code("xx"), None);
     }
 
