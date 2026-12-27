@@ -2,7 +2,7 @@
 
 <h1 align="center">RustyRAR</h1>
 
-<p align="center"><b>A fast, memory-safe archive manager for Windows and Linux.</b><br>
+<p align="center"><b>A fast archive manager for Windows and Linux. RAR archives are extract-only: RustyRAR cannot create .rar files.</b><br>
 Written in Rust. <a href="#linux">Build the native Linux app</a>.</p>
 
 <p align="center">
@@ -78,14 +78,14 @@ Right-click any archive in Windows Explorer and choose **Extract Here**, **Extra
 | `.gz` | Yes | Yes | Yes | - |
 | `.zst` | Yes | Yes | Yes | - |
 
-<sub>*RAR creation uses a proprietary format; use `.7z` or `.zip` when creating archives.</sub>
+<sub>*RAR creation uses a proprietary format; RustyRAR cannot create .rar files and uses the bundled UnRAR library (C/C++) to extract them. Use `.7z` or `.zip` when creating archives.</sub>
 
 ## Desktop vs CLI
 
 Both executables share the same Rust engine (`rustyrar-core`):
 
 - **`rustyrar-desktop.exe`** — Visual desktop explorer, preview pane, drag-and-drop, standalone extraction box, themes (Light / Dark / Soft Gray), and built-in updater.
-- **`rustyrar.exe`** — Fast, zero-dependency terminal CLI for scripts and automation.
+- **`rustyrar.exe`** — Fast terminal CLI for scripts and automation (no extra runtime when built with the MSVC toolchain; GNU-toolchain builds need `libwinpthread-1.dll`, which the installer bundles).
 
 ```powershell
 rustyrar.exe list bundle.zip
