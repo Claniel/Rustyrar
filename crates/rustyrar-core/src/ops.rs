@@ -26,6 +26,18 @@ pub fn list_archive(
     }
 }
 
+/// Returns the compression ratio if the listing looks like a zip bomb.
+pub fn zip_bomb_ratio(listing: &ArchiveListing) -> Option<u64> {
+    let archive_size = listing.archive_size.max(1);
+    let ratio = listing.total_uncompressed / archive_size;
+    if ratio >= 100 && listing.total_uncompressed >= 100 * 1024 * 1024 {
+        Some(ratio)
+    } else {
+        None
+    }
+}
+
+
 /// Resolve the effective output directory for `ExtractTarget`.
 pub fn resolve_extract_destination(archive_path: &Path, target: &ExtractTarget) -> PathBuf {
     let parent = archive_path
@@ -218,5 +230,43 @@ pub fn preview_entry(
             tar_fmt::preview_tar_or_gz(archive_path, format, entry_path)
         }
         ArchiveFormat::Zst => zstd_fmt::preview_zst(archive_path, entry_path),
+    }
+}
+
+#[cfg(test)]
+mod zip_bomb_tests {
+    use super::zip_bomb_ratio;
+    use crate::model::{ArchiveFormat, ArchiveListing};
+    use std::path::PathBuf;
+
+    fn listing(archive_size: u64, total_uncompressed: u64) -> ArchiveListing {
+        ArchiveListing {
+            archive_path: PathBuf::from("test.zip"),
+            format: ArchiveFormat::Zip,
+            format_label: "ZIP".into(),
+            archive_size,
+            volume_count: 1,
+            total_uncompressed,
+            total_compressed: archive_size,
+            entry_count: 1,
+            folder_count: 0,
+            has_encrypted_entries: false,
+            entries: Vec::new(),
+        }
+    }
+
+    #[test]
+    fn below_ratio_returns_none() {
+        assert!(zip_bomb_ratio(&listing(2 * 1024 * 1024, 100 * 1024 * 1024)).is_none());
+    }
+
+    #[test]
+    fn below_size_returns_none() {
+        assert!(zip_bomb_ratio(&listing(1024 * 1024, 100 * 1024 * 1024 / 2)).is_none());
+    }
+
+    #[test]
+    fn bomb_returns_ratio() {
+        assert_eq!(zip_bomb_ratio(&listing(1024 * 1024, 200 * 1024 * 1024)), Some(200));
     }
 }
