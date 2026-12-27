@@ -59,21 +59,47 @@ pub fn list_zip(path: &Path, password: Option<&str>) -> Result<ArchiveListing, R
                     Some(entry.crc32()),
                 ));
             } else {
-                let name = match archive.name_for_index(i) {
-                    Some(Ok(n)) => n.into_owned(),
-                    _ => String::new(),
-                };
-                if let Ok(norm) = normalize_archive_entry_path(&name) {
+                // The central directory still holds the real size and method for an
+                // encrypted entry, even without the password. Read them from there so
+                // the list and the free-space check show the true size.
+                let (raw_name, is_dir, size, compressed_size, modified, method, crc32) =
+                    match archive.by_index_data(i) {
+                        Ok(e) => (
+                            e.name().map(|c| c.into_owned()).unwrap_or_default(),
+                            e.is_dir(),
+                            e.size(),
+                            Some(e.compressed_size()),
+                            format_zip_time(e.last_modified()),
+                            Some(format!("{:?}", e.compression())),
+                            Some(e.crc32()),
+                        ),
+                        Err(_) => {
+                            let name = match archive.name_for_index(i) {
+                                Some(Ok(n)) => n.into_owned(),
+                                _ => String::new(),
+                            };
+                            (
+                                name.clone(),
+                                name.ends_with('/'),
+                                0,
+                                None,
+                                None,
+                                Some("Encrypted".to_owned()),
+                                None,
+                            )
+                        }
+                    };
+                if let Ok(norm) = normalize_archive_entry_path(&raw_name) {
                     if !norm.is_empty() {
                         entries.push(make_entry(
                             &norm,
-                            name.ends_with('/'),
-                            0,
-                            None,
-                            None,
+                            is_dir,
+                            size,
+                            compressed_size,
+                            modified,
                             true,
-                            Some("Encrypted".to_owned()),
-                            None,
+                            method,
+                            crc32,
                         )?);
                     }
                 }
