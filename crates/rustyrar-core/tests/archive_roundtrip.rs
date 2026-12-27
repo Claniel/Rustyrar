@@ -539,6 +539,8 @@ fn multivolume_rar_resolution_missing_parts_and_folder_stems() {
     fs::remove_file(tmp.path().join("film.part2.rar")).unwrap();
     let err = resolve_volume_set(&tmp.path().join("film.part1.rar")).unwrap_err();
     assert!(err.to_string().contains("film.part2.rar"));
+}
+
 /// Bytes that do not compress on their own, the same on every run.
 fn incompressible_bytes(len: usize) -> Vec<u8> {
     let mut state = 0x9E37_79B9_7F4A_7C15u64;
@@ -575,6 +577,7 @@ fn sevenz_compression_level_is_applied() {
                 level,
                 password: None,
                 threads: 0,
+                volume_size: None,
             },
             &ProgressTracker::noop("create"),
             &cancel,
