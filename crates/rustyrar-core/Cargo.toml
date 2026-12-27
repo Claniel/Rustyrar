@@ -21,6 +21,4 @@ unrar_sys = "0.5"
 chrono.workspace = true
 base64.workspace = true
 crc32fast.workspace = true
-
-[dev-dependencies]
 tempfile.workspace = true
