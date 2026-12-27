@@ -535,6 +535,16 @@ struct LargeExtractPrompt {
     overwrite: bool,
 }
 
+/// The archive looks like a zip bomb (high compression ratio), so the app asks first.
+#[derive(Clone)]
+struct ZipBombPrompt {
+    ratio: u64,
+    archive: PathBuf,
+    target: ExtractTarget,
+    entries: Vec<String>,
+    overwrite: bool,
+}
+
 /// Free bytes on the disk that holds `dir`. `None` when the size is not known.
 fn free_space(dir: &std::path::Path) -> Option<u64> {
     let mut path = dir.to_path_buf();
@@ -656,6 +666,7 @@ struct RustyRarApp {
     space_prompt: Option<SpacePrompt>,
     /// Shown before an extract larger than 10 GB, for safety.
     large_extract_prompt: Option<LargeExtractPrompt>,
+    zip_bomb_prompt: Option<ZipBombPrompt>,
 }
 
 impl RustyRarApp {
@@ -754,6 +765,7 @@ impl RustyRarApp {
             pending_extract: false,
             space_prompt: None,
             large_extract_prompt: None,
+            zip_bomb_prompt: None,
         };
 
         match mode {
@@ -1103,12 +1115,29 @@ impl RustyRarApp {
         if check_large && needed > LARGE_THRESHOLD {
             self.large_extract_prompt = Some(LargeExtractPrompt {
                 needed,
-                archive: archive_path,
-                target,
-                entries: selected_entries,
+                archive: archive_path.clone(),
+                target: target.clone(),
+                entries: selected_entries.clone(),
                 overwrite,
             });
             return;
+        }
+        // Zip bomb check: high compression ratio with large uncompressed size.
+        if check_large {
+            if let Some(listing) = self.listing.as_ref().filter(|l| l.archive_path == archive_path) {
+                let archive_size = listing.archive_size.max(1);
+                let ratio = listing.total_uncompressed / archive_size;
+                if ratio >= 100 && listing.total_uncompressed >= 100 * 1024 * 1024 {
+                    self.zip_bomb_prompt = Some(ZipBombPrompt {
+                        ratio,
+                        archive: archive_path.clone(),
+                        target: target.clone(),
+                        entries: selected_entries.clone(),
+                        overwrite,
+                    });
+                    return;
+                }
+            }
         }
         let dir = rustyrar_core::resolve_extract_destination(&archive_path, &target);
         if let (Some(needed), Some(free)) = (
@@ -2653,6 +2682,9 @@ impl RustyRarApp {
         if self.large_extract_prompt.is_some() {
             self.large_extract_dialog(ctx, &p);
         }
+        if self.zip_bomb_prompt.is_some() {
+            self.zip_bomb_dialog(ctx, &p);
+        }
         self.draw_progress_overlay(ctx, &p);
     }
 
@@ -2755,6 +2787,54 @@ impl RustyRarApp {
         }
         if !open || done {
             self.large_extract_prompt = None;
+        }
+    }
+
+    /// Confirmation when an archive looks like a zip bomb.
+    fn zip_bomb_dialog(&mut self, ctx: &egui::Context, p: &Palette) {
+        let Some(zp) = self.zip_bomb_prompt.clone() else {
+            return;
+        };
+        let lang = self.language;
+        let owner = self.backdrop;
+        let title = i18n::tr(lang, "Possible zip bomb");
+        let mut done = false;
+        let mut go = false;
+        let open = mica::dialog(ctx, p, lang, owner, "zip_bomb_dialog", title, vec2(520.0, 210.0), |ui| {
+            let line = i18n::trf(
+                lang,
+                "This archive has a very high compression ratio ({}:1).",
+                &[&zp.ratio.to_string()],
+            );
+            ui.label(RichText::new(line).size(14.0).color(p.text));
+            ui.add_space(4.0);
+            ui.label(
+                RichText::new(i18n::tr(lang, "It may expand to a huge size and fill the disk. Continue?"))
+                    .size(13.0)
+                    .color(p.sub),
+            );
+            mica::dialog_footer(ui, p, |ui| {
+                done |= mica::button(ui, p, i18n::tr(lang, "Cancel"), None, Kind::Normal, true, 112.0)
+                    .clicked();
+                go |= mica::button(
+                    ui,
+                    p,
+                    i18n::tr(lang, "Extract anyway"),
+                    None,
+                    Kind::Primary,
+                    true,
+                    160.0,
+                )
+                .clicked();
+            });
+        });
+        if go {
+            self.zip_bomb_prompt = None;
+            self.start_extract_inner(zp.archive, zp.target, zp.entries, zp.overwrite, false);
+            return;
+        }
+        if !open || done {
+            self.zip_bomb_prompt = None;
         }
     }
 
