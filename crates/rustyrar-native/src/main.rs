@@ -771,15 +771,6 @@ impl RustyRarApp {
         match mode {
             LaunchMode::Normal(Some(p)) => app.open_archive(p),
             LaunchMode::QuickExtract { archive, target } => {
-                // List first so the zip bomb check can run.
-                let pw = if app.archive_password.is_empty() {
-                    None
-                } else {
-                    Some(app.archive_password.as_str())
-                };
-                if let Ok(listing) = rustyrar_core::list_archive(&archive, pw) {
-                    app.listing = Some(listing);
-                }
                 app.start_extract(archive, target, Vec::new(), true);
             }
             LaunchMode::QuickCreate {
@@ -1061,6 +1052,27 @@ impl RustyRarApp {
         }
     }
 
+    /// Returns the compression ratio if the archive looks like a zip bomb.
+    fn zip_bomb_ratio(&self, archive: &std::path::Path) -> Option<u64> {
+        let pw = if self.archive_password.is_empty() {
+            None
+        } else {
+            Some(self.archive_password.as_str())
+        };
+        let listing = if let Some(l) = self.listing.as_ref().filter(|l| l.archive_path == archive) {
+            l.clone()
+        } else {
+            rustyrar_core::list_archive(archive, pw).ok()?
+        };
+        let archive_size = listing.archive_size.max(1);
+        let ratio = listing.total_uncompressed / archive_size;
+        if ratio >= 100 && listing.total_uncompressed >= 100 * 1024 * 1024 {
+            Some(ratio)
+        } else {
+            None
+        }
+    }
+
     /// Bytes on the disk that this extract needs. It uses the rows of the open archive.
     fn needed_space(&self, archive: &std::path::Path, selected: &[String]) -> Option<u64> {
         let l = self.listing.as_ref().filter(|l| l.archive_path == archive)?;
@@ -1133,19 +1145,15 @@ impl RustyRarApp {
         }
         // Zip bomb check: high compression ratio with large uncompressed size.
         if check_large {
-            if let Some(listing) = self.listing.as_ref().filter(|l| l.archive_path == archive_path) {
-                let archive_size = listing.archive_size.max(1);
-                let ratio = listing.total_uncompressed / archive_size;
-                if ratio >= 100 && listing.total_uncompressed >= 100 * 1024 * 1024 {
-                    self.zip_bomb_prompt = Some(ZipBombPrompt {
-                        ratio,
-                        archive: archive_path.clone(),
-                        target: target.clone(),
-                        entries: selected_entries.clone(),
-                        overwrite,
-                    });
-                    return;
-                }
+            if let Some(ratio) = self.zip_bomb_ratio(&archive_path) {
+                self.zip_bomb_prompt = Some(ZipBombPrompt {
+                    ratio,
+                    archive: archive_path.clone(),
+                    target: target.clone(),
+                    entries: selected_entries.clone(),
+                    overwrite,
+                });
+                return;
             }
         }
         let dir = rustyrar_core::resolve_extract_destination(&archive_path, &target);
@@ -1262,22 +1270,13 @@ impl RustyRarApp {
         let cancel = self.cancel.clone();
         let shared = self.shared.clone();
         let password = if self.archive_password.is_empty() { None } else { Some(self.archive_password.clone()) };
-        // Zip bomb check: list first if needed.
-        let listing = if let Some(l) = self.listing.as_ref().filter(|l| l.archive_path == archive_path) {
-            Some(l.clone())
-        } else {
-            rustyrar_core::list_archive(&archive_path, password.as_deref()).ok()
-        };
-        if let Some(l) = &listing {
-            let archive_size = l.archive_size.max(1);
-            let ratio = l.total_uncompressed / archive_size;
-            if ratio >= 100 && l.total_uncompressed >= 100 * 1024 * 1024 {
-                let mut s = self.shared.lock().unwrap();
-                s.status = format!("Possible zip bomb ({}:1). Drag aborted.", ratio);
-                s.had_error = true;
-                s.done = true;
-                return;
-            }
+        // Zip bomb check.
+        if let Some(ratio) = self.zip_bomb_ratio(&archive_path) {
+            let mut s = self.shared.lock().unwrap();
+            s.status = format!("Possible zip bomb ({}:1). Drag aborted.", ratio);
+            s.had_error = true;
+            s.done = true;
+            return;
         }
         let lang = self.language;
         {
