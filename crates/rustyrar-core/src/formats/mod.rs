@@ -59,13 +59,20 @@ pub struct InputItem {
 }
 
 /// Recursively scan input paths with `walkdir` into clean relative archive entries.
-pub fn collect_input_items(inputs: &[PathBuf]) -> Result<(Vec<InputItem>, u64), RustyRarError> {
+///
+/// An older archive at `output_path` is skipped when it is inside one of the input folders, so it
+/// is not packed into the archive that replaces it.
+pub fn collect_input_items(
+    inputs: &[PathBuf],
+    output_path: &Path,
+) -> Result<(Vec<InputItem>, u64), RustyRarError> {
     if inputs.is_empty() {
         return Err(RustyRarError::InvalidInput(
             "at least one input file or folder is required".to_owned(),
         ));
     }
 
+    let old_archive = fs::canonicalize(output_path).ok();
     let mut items = Vec::new();
     let mut seen = HashSet::new();
     let mut total_bytes = 0u64;
@@ -101,6 +108,14 @@ pub fn collect_input_items(inputs: &[PathBuf]) -> Result<(Vec<InputItem>, u64), 
         // Directory: walk recursively including the root folder name.
         for entry_res in WalkDir::new(raw_input).follow_links(false) {
             let entry = entry_res.map_err(|e| RustyRarError::Io(e.into()))?;
+            // The name is compared first because resolving the path of every file is slow.
+            if let Some(old) = &old_archive
+                && old.file_name() == Some(entry.file_name())
+                && entry.file_type().is_file()
+                && fs::canonicalize(entry.path()).is_ok_and(|p| p == *old)
+            {
+                continue;
+            }
             let rel = entry
                 .path()
                 .strip_prefix(base_parent)
