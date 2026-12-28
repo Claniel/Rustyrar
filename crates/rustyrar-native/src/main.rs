@@ -630,8 +630,6 @@ struct RustyRarApp {
     // Drag (swipe) selection over the file list.
     drag_start: Option<egui::Pos2>,
     drag_base: std::collections::BTreeSet<String>,
-    /// Set when the swipe leaves the window, so the files start a Windows drag.
-    drag_out_request: bool,
     last_error: Option<String>,
     toast: Option<String>,
 
@@ -674,8 +672,6 @@ struct RustyRarApp {
     quick_close_at: Option<std::time::Instant>,
     /// True while the drag-out extraction runs and its progress window shows.
     drag_out_active: bool,
-    /// Files already extracted for a drag that has not started yet.
-    drag_out_ready: Option<Vec<PathBuf>>,
     /// Reads an archive in a background thread, so the window keeps drawing.
     open_rx: Option<std::sync::mpsc::Receiver<Result<ArchiveListing, String>>>,
     open_path: Option<PathBuf>,
@@ -734,7 +730,6 @@ impl RustyRarApp {
             select_anchor: None,
             drag_start: None,
             drag_base: Default::default(),
-            drag_out_request: false,
             last_error: None,
             toast: None,
             preview_path: None,
@@ -785,7 +780,6 @@ impl RustyRarApp {
             })),
             quick_close_at: None,
             drag_out_active: false,
-            drag_out_ready: None,
             open_rx: None,
             open_path: None,
             open_then_extract: false,
@@ -1360,6 +1354,10 @@ impl RustyRarApp {
 
     #[cfg(windows)]
     fn start_drag_out(&mut self, archive_path: PathBuf) {
+        // One drag at a time: a second request would replace the cancel token.
+        if self.drag_out_active {
+            return;
+        }
         let entries: Vec<String> = if self.selected.is_empty() {
             self.listing.as_ref().map(|l| l.entries.iter().filter(|e| !e.is_dir).map(|e| e.path.clone()).collect()).unwrap_or_default()
         } else {
@@ -1370,20 +1368,27 @@ impl RustyRarApp {
         let _ = std::fs::remove_dir_all(&temp_dir);
         let _ = std::fs::create_dir_all(&temp_dir);
 
-        let disk_paths: Vec<PathBuf> = entries.iter().map(|e| {
-            let rel = e.replace('/', "\\");
-            temp_dir.join(rel)
-        }).collect();
+        let disk_paths: Vec<PathBuf> = match entries
+            .iter()
+            .map(|e| rustyrar_core::sanitize_extract_path(&temp_dir, e))
+            .collect::<Result<Vec<_>, _>>()
+        {
+            Ok(paths) => paths,
+            Err(err) => {
+                self.toast = Some(format!("Could not prepare the drag: {err}"));
+                return;
+            }
+        };
 
         self.cancel = CancelToken::new();
         self.drag_out_active = true;
-        self.drag_out_ready = None;
         let cancel = self.cancel.clone();
         let shared = self.shared.clone();
         let password = if self.archive_password.is_empty() { None } else { Some(self.archive_password.clone()) };
         let name_encoding = self.encoding_for(&archive_path);
         // Zip bomb check.
         if let Some(ratio) = self.zip_bomb_ratio(&archive_path) {
+            self.drag_out_active = false;
             let mut s = self.shared.lock().unwrap();
             s.status = format!("Possible zip bomb ({}:1). Drag aborted.", ratio);
             s.had_error = true;
@@ -1434,6 +1439,54 @@ impl RustyRarApp {
             }
         });
     }
+
+    /// Starts the shell drag once the files are ready.
+    ///
+    /// This runs on the UI thread, because Windows ends a drag that starts
+    /// without a held mouse button. If the user let go while the files were
+    /// prepared, the files go to the clipboard instead.
+    #[cfg(windows)]
+    fn finish_drag_out(&mut self, ctx: &egui::Context) {
+        if !self.drag_out_active {
+            return;
+        }
+        let (busy, files, status) = {
+            let s = self.shared.lock().unwrap();
+            (s.busy, s.drag_out_files.clone(), s.status.clone())
+        };
+        if busy {
+            ctx.request_repaint();
+            return;
+        }
+        let holding = ctx.input(|i| i.pointer.primary_down());
+        let inside = ctx.input(|i| i.pointer.interact_pos().is_some());
+        // Wait until the pointer leaves the window before starting the drag.
+        // Starting it inside would drop the files back into this app.
+        if holding && inside {
+            ctx.request_repaint();
+            return;
+        }
+        self.drag_out_active = false;
+        let Some(files) = files else {
+            // The extraction failed. Its error is already in the status line.
+            self.toast = Some(status);
+            return;
+        };
+        let result = if holding {
+            drag_out::do_drag(&files)
+        } else {
+            drag_out::copy_files(&files).map(|_| false)
+        };
+        match result {
+            Ok(true) => self.toast = Some("Drag finished. Check the folder you dropped into.".to_owned()),
+            Ok(false) if holding => self.toast = Some("Drag canceled: no drop target.".to_owned()),
+            Ok(false) => {
+                self.toast = Some("Files copied to the clipboard.".to_owned())
+            }
+            Err(err) => self.toast = Some(format!("Could not start the drag: {err}")),
+        }
+    }
+
 
     fn settings_file() -> Option<PathBuf> {
         #[cfg(windows)]
@@ -1983,7 +2036,7 @@ impl RustyRarApp {
                         }
                     }
                     if let Ok(PreviewContent::Image { base64_data, .. }) = &res {
-                        if let Ok(bytes) = base64::decode(base64_data) {
+                        if let Ok(bytes) = base64::Engine::decode(&base64::engine::general_purpose::STANDARD, base64_data) {
                             if let Ok(img) = image::load_from_memory(&bytes) {
                                 let rgba = img.to_rgba8();
                                 let size = [rgba.width() as usize, rgba.height() as usize];
@@ -2349,21 +2402,7 @@ impl RustyRarApp {
                 self.go_to_dir(String::new());
             }
             #[cfg(windows)]
-            (Action::DragOut, Some(a)) => {
-                if let Some(files) = self.drag_out_ready.take() {
-                    if let Err(e) = drag_out::do_drag(&files) {
-                        let dir = drag_temp_dir();
-                        self.toast = Some(i18n::trf(
-                            self.language,
-                            "Drop failed: {}. The files are in {}.",
-                            &[&e, &dir.to_string_lossy()],
-                        ));
-                        self.drag_out_ready = Some(files);
-                    }
-                } else {
-                    self.start_drag_out(a);
-                }
-            }
+            (Action::DragOut, Some(a)) => self.start_drag_out(a),
             _ => {}
         }
     }
@@ -2629,6 +2668,14 @@ impl RustyRarApp {
             if up {
                 move_row_selection(&rows, -1, &mut self.selected, &mut self.select_anchor);
             }
+            // Ctrl+C puts the selected files on the clipboard. egui-winit turns
+            // Ctrl+C into Event::Copy, so the key press alone never arrives.
+            #[cfg(windows)]
+            if !self.selected.is_empty()
+                && ctx.input(|i| i.events.iter().any(|e| matches!(e, egui::Event::Copy)))
+            {
+                action = Some(Action::DragOut);
+            }
         }
 
         // A narrow table hides the columns that matter less.
@@ -2672,7 +2719,7 @@ impl RustyRarApp {
             .auto_shrink([false; 2])
             .show_rows(ui, ROW, rows.len() + first, |ui, range| {
                 for line in range {
-                    let (rect, resp) = ui.allocate_exact_size(vec2(ui.available_width(), ROW), Sense::click());
+                    let (rect, resp) = ui.allocate_exact_size(vec2(ui.available_width(), ROW), Sense::click_and_drag());
                     let row = line.checked_sub(first).map(|idx| (idx, &rows[idx]));
                     let is_sel = row.is_some_and(|(_, r)| self.selected.contains(&r.full_path));
                     let name = row.map_or("..".into(), |(_, r)| rustyrar_core::visible_name(&r.display_name));
@@ -2735,6 +2782,15 @@ impl RustyRarApp {
                     if row.is_dir && resp.double_clicked() {
                         navigate_to = Some(row.full_path.clone());
                     }
+                    #[cfg(windows)]
+                    if ready && resp.drag_started() {
+                        if !self.selected.contains(&row.full_path) {
+                            self.selected.clear();
+                            self.selected.insert(row.full_path.clone());
+                            self.select_anchor = Some(row.full_path.clone());
+                        }
+                        action = Some(Action::DragOut);
+                    }
                     resp.context_menu(|ui| {
                         for (label, act) in
                             [("Extract Here", Action::ExtractHere), ("Extract To...", Action::ExtractTo)]
@@ -2743,6 +2799,14 @@ impl RustyRarApp {
                                 ui.close_menu();
                                 action = Some(act);
                             }
+                        }
+                        #[cfg(windows)]
+                        if ui
+                            .add_enabled(ready, egui::Button::new(i18n::tr(lang, "Copy")))
+                            .clicked()
+                        {
+                            ui.close_menu();
+                            action = Some(Action::DragOut);
                         }
                     });
                     // The full name only matters when the column cuts it.
@@ -2764,7 +2828,9 @@ impl RustyRarApp {
         });
         if pressed {
             if let Some(pos) = pointer {
-                if table_rect.contains(pos) {
+                // A press on a row starts a file drag, not a selection box.
+                let on_row = row_rects.iter().any(|(rect, _)| rect.contains(pos));
+                if table_rect.contains(pos) && !on_row {
                     self.drag_start = Some(pos);
                     self.drag_base = self.selected.clone();
                 }
@@ -2862,7 +2928,9 @@ impl RustyRarApp {
             .show_separator_line(false)
             .show(ctx, |ui| self.draw_status_bar(ui, &p, busy));
 
-        // Handle drag-and-drop archive opening
+        // Handle drag-and-drop archive opening. Files coming from our own drag-out
+        // temp folder are ignored, so an in-app drop does not try to open the
+        // extracted files as an archive.
         let dropped: Vec<PathBuf> = ctx.input(|i| {
             i.raw
                 .dropped_files
@@ -2870,10 +2938,14 @@ impl RustyRarApp {
                 .filter_map(|f| f.path.clone())
                 .collect()
         });
+        let drag_temp_root = std::env::temp_dir().join("RustyRAR").join("drag");
         if let Some(first) = dropped.first() {
-            // Read the dropped archive in a background thread, then extract it into its
-            // own folder. The window keeps drawing and the progress box shows the work.
-            self.open_archive_with(first.clone(), true);
+            let is_own_drag = first.starts_with(&drag_temp_root) || self.drag_out_active;
+            if !is_own_drag {
+                // Read the dropped archive in a background thread, then extract it into its
+                // own folder. The window keeps drawing and the progress box shows the work.
+                self.open_archive_with(first.clone(), true);
+            }
         }
 
         // Taken out while drawing, so it is not cloned on every frame.
@@ -4024,6 +4096,8 @@ impl eframe::App for RustyRarApp {
         self.backdrop.keep_borderless();
         self.apply_theme(ctx);
         self.poll_shared();
+        #[cfg(windows)]
+        self.finish_drag_out(ctx);
         self.poll_open();
         self.poll_preview(ctx);
         #[cfg(target_os = "macos")]
