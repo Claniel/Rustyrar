@@ -1,8 +1,8 @@
 use clap::{Parser, Subcommand, ValueEnum};
 use rustyrar_core::{
-    ArchiveFormat, CancelToken, CompressionLevel, CreateOptions, ExtractOptions, ExtractTarget,
+    ArchiveFormat, ArchiveListing, CancelToken, CompressionLevel, CreateOptions, ExtractOptions, ExtractTarget,
     ProgressTracker, create_archive, detect_by_extension, extract_archive, list_archive,
-    parse_volume_size, preview_entry, test_archive, zip_bomb_ratio,
+    has_hidden_direction, parse_volume_size, preview_entry, test_archive, visible_name, zip_bomb_ratio,
 };
 use std::io::{self, Write};
 use std::path::PathBuf;
@@ -158,6 +158,7 @@ fn run(cli: Cli, cancel: &CancelToken) -> Result<(), Box<dyn std::error::Error>>
             json,
         } => {
             let listing = list_archive(&archive, password.as_deref())?;
+            warn_hidden_direction(&listing);
             if json {
                 println!("{}", serde_json::to_string_pretty(&listing)?);
             } else {
@@ -185,7 +186,7 @@ fn run(cli: Cli, cancel: &CancelToken) -> Result<(), Box<dyn std::error::Error>>
                         .map(|r| format!("{r:.1}%"))
                         .unwrap_or_else(|| "-".to_owned());
                     let enc = if e.encrypted { "AES" } else { "-" };
-                    println!("{size:<12} {packed:<12} {ratio:<8} {enc:<5} {}", e.path);
+                    println!("{size:<12} {packed:<12} {ratio:<8} {enc:<5} {}", visible_name(&e.path));
                 }
             }
         }
@@ -256,6 +257,7 @@ fn run(cli: Cli, cancel: &CancelToken) -> Result<(), Box<dyn std::error::Error>>
             };
             if !allow_large {
                 if let Ok(listing) = list_archive(&archive, password.as_deref()) {
+                    warn_hidden_direction(&listing);
                     if let Some(ratio) = zip_bomb_ratio(&listing) {
                         return Err(format!(
                             "Possible zip bomb: compression ratio {}:{} ({} uncompressed). Use --allow-large to proceed.",
@@ -327,6 +329,16 @@ fn run(cli: Cli, cancel: &CancelToken) -> Result<(), Box<dyn std::error::Error>>
         }
     };
     Ok(())
+}
+
+/// Names with hidden direction marks can show a false file type.
+fn warn_hidden_direction(listing: &ArchiveListing) {
+    let count = listing.entries.iter().filter(|e| has_hidden_direction(&e.path)).count();
+    if count > 0 {
+        eprintln!(
+            "warning: file names with hidden direction marks: {count}. Check the real file type before you open them."
+        );
+    }
 }
 
 fn make_cli_tracker(op: &str) -> ProgressTracker {

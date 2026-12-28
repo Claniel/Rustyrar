@@ -1028,3 +1028,64 @@ fn sevenz_level_maps_to_lzma2_preset() {
     assert_eq!(CompressionLevel::Maximum.sevenz_level(), 9);
 
 }
+
+/// Every format must pass the "downloaded from the internet" mark on, without the address in it.
+#[cfg(windows)]
+#[test]
+fn extracted_files_keep_the_mark_of_the_web() {
+    let dir = TempDir::new().unwrap();
+    let src = dir.path().join("setup.exe");
+    fs::write(&src, b"not really a program").unwrap();
+    let stream = |path: &std::path::Path| fs::read_to_string(format!("{}:Zone.Identifier", path.display()));
+
+    for (name, format) in [
+        ("a.zip", ArchiveFormat::Zip),
+        ("a.7z", ArchiveFormat::SevenZ),
+        ("a.tar", ArchiveFormat::Tar),
+        ("a.tar.gz", ArchiveFormat::TarGz),
+        ("a.tar.zst", ArchiveFormat::TarZst),
+        ("setup.exe.gz", ArchiveFormat::Gz),
+        ("setup.exe.zst", ArchiveFormat::Zst),
+    ] {
+        let archive = dir.path().join(name);
+        let tracker = ProgressTracker::new("t", 0, 0, |_| {});
+        create_archive(
+            &CreateOptions {
+                inputs: vec![src.clone()],
+                output_path: archive.clone(),
+                format,
+                level: CompressionLevel::Fast,
+                password: None,
+                threads: 1,
+                volume_size: None,
+            },
+            &tracker,
+            &CancelToken::new(),
+        )
+        .unwrap();
+
+        let extract = |to: &str| {
+            let out = dir.path().join(format!("{name}-{to}"));
+            let opts = ExtractOptions {
+                archive_path: archive.clone(),
+                target: ExtractTarget::Custom(out.clone()),
+                password: None,
+                selected_entries: Vec::new(),
+                overwrite: false,
+            };
+            extract_archive(&opts, 1, &ProgressTracker::new("t", 0, 0, |_| {}), &CancelToken::new()).unwrap();
+            out.join("setup.exe")
+        };
+
+        assert!(stream(&extract("local")).is_err(), "{name}: a local archive has no mark");
+
+        fs::write(
+            format!("{}:Zone.Identifier", archive.display()),
+            "[ZoneTransfer]\r\nZoneId=3\r\nHostUrl=https://example.test/private\r\n",
+        )
+        .unwrap();
+        let file = extract("web");
+        assert_eq!(stream(&file).unwrap(), "[ZoneTransfer]\r\nZoneId=3\r\n", "{name}");
+        assert_eq!(fs::read(&file).unwrap(), b"not really a program");
+    }
+}

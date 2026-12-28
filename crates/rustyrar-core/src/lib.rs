@@ -6,6 +6,7 @@ pub mod preview;
 pub mod progress;
 pub mod security;
 pub mod volume;
+mod zone_mark;
 
 use thiserror::Error;
 
@@ -19,7 +20,9 @@ pub use ops::{
     test_archive, zip_bomb_ratio,
 };
 pub use progress::{CancelToken, ProgressEvent, ProgressTracker};
-pub use security::{normalize_archive_entry_path, sanitize_extract_path};
+pub use security::{
+    has_hidden_direction, normalize_archive_entry_path, sanitize_extract_path, visible_name,
+};
 pub use volume::{
     MIN_VOLUME_SIZE, MultiVolumeReader, MultiVolumeWriter, VolumeKind, VolumeSet,
     format_volume_size, parse_volume_size, resolve_volume_set, strip_split_output_suffix,
