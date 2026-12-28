@@ -7,6 +7,8 @@ use crate::model::{
     PreviewContent, TestSummary,
 };
 use crate::progress::{CancelToken, ProgressTracker};
+use crate::volume::resolve_volume_set;
+use crate::zone_mark::ZoneMark;
 use crate::RustyRarError;
 
 /// Inspect an archive's contents without extracting it to disk.
@@ -74,6 +76,9 @@ pub fn extract_archive(
     let format = detect_format(&opts.archive_path)?;
     let dest_dir = resolve_extract_destination(&opts.archive_path, &opts.target);
     let pw = opts.password.as_deref().filter(|s| !s.is_empty());
+    let mark = resolve_volume_set(&opts.archive_path)
+        .map(|set| ZoneMark::of_archive(&set.volumes))
+        .unwrap_or_default();
 
     let result = match format {
         ArchiveFormat::Zip => zip_fmt::extract_zip(
@@ -82,6 +87,7 @@ pub fn extract_archive(
             pw,
             &opts.selected_entries,
             opts.overwrite,
+            &mark,
             threads,
             tracker,
             cancel,
@@ -92,6 +98,7 @@ pub fn extract_archive(
             pw,
             &opts.selected_entries,
             opts.overwrite,
+            &mark,
             tracker,
             cancel,
         ),
@@ -101,6 +108,7 @@ pub fn extract_archive(
             pw,
             &opts.selected_entries,
             opts.overwrite,
+            &mark,
             tracker,
             cancel,
         ),
@@ -111,6 +119,7 @@ pub fn extract_archive(
                 format,
                 &opts.selected_entries,
                 opts.overwrite,
+                &mark,
                 tracker,
                 cancel,
             )
@@ -119,6 +128,7 @@ pub fn extract_archive(
             &opts.archive_path,
             &dest_dir,
             opts.overwrite,
+            &mark,
             tracker,
             cancel,
         ),

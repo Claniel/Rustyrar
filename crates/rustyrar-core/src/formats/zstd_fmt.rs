@@ -13,6 +13,7 @@ use crate::preview::{build_preview, max_preview_bytes_for_entry};
 use crate::progress::{CancelToken, ProgressTracker, TrackedReader, TrackedWriter};
 use crate::security::sanitize_extract_path;
 use crate::volume::{ArchiveSink, MultiVolumeReader, resolve_volume_set};
+use crate::zone_mark::ZoneMark;
 use crate::RustyRarError;
 
 pub fn list_zst(path: &Path) -> Result<ArchiveListing, RustyRarError> {
@@ -120,6 +121,7 @@ pub fn extract_zst(
     archive_path: &Path,
     dest_dir: &Path,
     overwrite: bool,
+    mark: &ZoneMark,
     tracker: &ProgressTracker,
     cancel: &CancelToken,
 ) -> Result<OperationSummary, RustyRarError> {
@@ -142,7 +144,7 @@ pub fn extract_zst(
     let is_new = !target.exists();
     let mut decoder =
         zstd::stream::read::Decoder::new(BufReader::new(MultiVolumeReader::open(&vol_set)?))?;
-    let mut writer = TrackedWriter::new(BufWriter::new(File::create(&target)?), tracker, cancel);
+    let mut writer = TrackedWriter::new(BufWriter::new(mark.create_file(&target)?), tracker, cancel);
     let copy_res = io::copy(&mut decoder, &mut writer);
     if copy_res.is_err() && cancel.is_cancelled() && is_new {
         let _ = fs::remove_file(&target);

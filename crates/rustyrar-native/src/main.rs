@@ -607,6 +607,8 @@ struct RustyRarApp {
 
     // Open archive state
     listing: Option<ArchiveListing>,
+    /// Entries whose names have hidden direction marks, so they can show a false file type.
+    disguised_names: usize,
     current_dir: String,
     archive_password: String,
     last_op: Option<PasswordRetry>,
@@ -711,6 +713,7 @@ impl RustyRarApp {
             mode: mode.clone(),
             logo_tex,
             listing: None,
+            disguised_names: 0,
             current_dir: String::new(),
             archive_password: String::new(),
             last_op: None,
@@ -965,6 +968,11 @@ impl RustyRarApp {
             "Opened {} ({} files)",
             &[&name, &listing.entry_count.to_string()],
         ));
+        self.disguised_names = listing
+            .entries
+            .iter()
+            .filter(|e| rustyrar_core::has_hidden_direction(&e.path))
+            .count();
         self.listing = Some(listing);
         self.current_dir.clear();
         // A filter typed for an earlier archive must not flatten the new one.
@@ -2403,7 +2411,7 @@ impl RustyRarApp {
                     path.push('/');
                 }
                 path.push_str(part);
-                crumbs.push((part.to_owned(), path.clone()));
+                crumbs.push((rustyrar_core::visible_name(part).into_owned(), path.clone()));
             }
             let last = crumbs.len() - 1;
             for (i, (label, target)) in crumbs.into_iter().enumerate() {
@@ -2442,6 +2450,16 @@ impl RustyRarApp {
         let lang = self.language;
         ui.spacing_mut().item_spacing.y = 0.0;
         self.draw_breadcrumbs(ui, p, l);
+        if self.disguised_names > 0 {
+            let key = "File names with hidden direction marks: {}. Check the real file type before you open them.";
+            let text = i18n::trf(lang, key, &[&self.disguised_names.to_string()]);
+            let (row, resp) = ui.allocate_exact_size(vec2(ui.available_width(), 28.0), Sense::hover());
+            let mut cell = row.shrink2(vec2(12.0, 0.0));
+            mica::icon(ui.painter(), cell.left_center() + vec2(8.0, 0.0), 16.0, Icon::Warn, p.error);
+            cell.min.x += 26.0;
+            mica::text_in(ui, cell, &text, FontId::proportional(13.0), p.error, Align2::LEFT_CENTER);
+            resp.on_hover_text(text);
+        }
 
         let filter_lower = self.filter.trim().to_lowercase();
         let show_up = filter_lower.is_empty() && !self.current_dir.is_empty();
@@ -2518,7 +2536,8 @@ impl RustyRarApp {
                     let (rect, resp) = ui.allocate_exact_size(vec2(ui.available_width(), ROW), Sense::click());
                     let row = line.checked_sub(first).map(|idx| (idx, &rows[idx]));
                     let is_sel = row.is_some_and(|(_, r)| self.selected.contains(&r.full_path));
-                    let name = row.map_or("..", |(_, r)| r.display_name.as_str());
+                    let name = row.map_or("..".into(), |(_, r)| rustyrar_core::visible_name(&r.display_name));
+                    let name = name.as_ref();
                     resp.widget_info(|| {
                         egui::WidgetInfo::selected(egui::WidgetType::SelectableLabel, true, is_sel, name)
                     });
