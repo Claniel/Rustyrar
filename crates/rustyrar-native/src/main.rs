@@ -674,6 +674,8 @@ struct RustyRarApp {
     quick_close_at: Option<std::time::Instant>,
     /// True while the drag-out extraction runs and its progress window shows.
     drag_out_active: bool,
+    /// True when the drag-out was started by a mouse drag, not by Copy or Ctrl+C.
+    drag_out_from_mouse: bool,
     /// Reads an archive in a background thread, so the window keeps drawing.
     open_rx: Option<std::sync::mpsc::Receiver<Result<ArchiveListing, String>>>,
     open_path: Option<PathBuf>,
@@ -783,6 +785,7 @@ impl RustyRarApp {
             })),
             quick_close_at: None,
             drag_out_active: false,
+            drag_out_from_mouse: false,
             open_rx: None,
             open_path: None,
             open_then_extract: false,
@@ -1463,6 +1466,7 @@ impl RustyRarApp {
         }
         let holding = ctx.input(|i| i.pointer.primary_down());
         let inside = ctx.input(|i| i.pointer.interact_pos().is_some());
+        let from_mouse = self.drag_out_from_mouse;
         // Wait until the pointer leaves the window before starting the drag.
         // Starting it inside would drop the files back into this app.
         if holding && inside {
@@ -1477,17 +1481,20 @@ impl RustyRarApp {
         };
         let result = if holding {
             drag_out::do_drag(&files)
+        } else if from_mouse {
+            // Released before reaching a folder: cancel, do not ask for Ctrl+V.
+            Ok(false)
         } else {
             drag_out::copy_files(&files).map(|_| false)
         };
         match result {
             Ok(true) => self.toast = Some("Drag finished. Check the folder you dropped into.".to_owned()),
             Ok(false) if holding => self.toast = Some("Drag canceled: no drop target.".to_owned()),
-            Ok(false) => {
-                self.toast = Some("Files copied to the clipboard. Press Ctrl+V in the folder.".to_owned())
-            }
+            Ok(false) if from_mouse => self.toast = Some("Drag canceled: keep holding until you reach the folder.".to_owned()),
+            Ok(false) => self.toast = Some("Files copied to the clipboard.".to_owned()),
             Err(err) => self.toast = Some(format!("Could not start the drag: {err}")),
         }
+        self.drag_out_from_mouse = false;
     }
 
 
@@ -2677,6 +2684,7 @@ impl RustyRarApp {
             if !self.selected.is_empty()
                 && ctx.input(|i| i.events.iter().any(|e| matches!(e, egui::Event::Copy)))
             {
+                self.drag_out_from_mouse = false;
                 action = Some(Action::DragOut);
             }
         }
@@ -2792,6 +2800,7 @@ impl RustyRarApp {
                             self.selected.insert(row.full_path.clone());
                             self.select_anchor = Some(row.full_path.clone());
                         }
+                        self.drag_out_from_mouse = true;
                         action = Some(Action::DragOut);
                     }
                     resp.context_menu(|ui| {
@@ -2809,6 +2818,7 @@ impl RustyRarApp {
                             .clicked()
                         {
                             ui.close_menu();
+                            self.drag_out_from_mouse = false;
                             action = Some(Action::DragOut);
                         }
                     });
