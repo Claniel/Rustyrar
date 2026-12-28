@@ -275,8 +275,16 @@ fn run(cli: Cli, cancel: &CancelToken) -> Result<(), Box<dyn std::error::Error>>
                 selected_entries: entries,
                 overwrite,
             };
-            let summary = extract_archive(&opts, threads, &tracker, cancel)?;
+            let result = extract_archive(&opts, threads, &tracker, cancel);
             eprintln!();
+            // Before the error: files that were extracted before it can remain.
+            if tracker.unmarked_files() > 0 {
+                eprintln!(
+                    "warning: files without the internet mark: {}. Windows will not warn before it opens them.",
+                    tracker.unmarked_files()
+                );
+            }
+            let summary = result?;
             println!(
                 "Extracted to {} ({}) — {} files ({}) in {} ms ({:.2} MB/s)",
                 summary.output_path.display(),
@@ -286,12 +294,6 @@ fn run(cli: Cli, cancel: &CancelToken) -> Result<(), Box<dyn std::error::Error>>
                 summary.elapsed_ms,
                 summary.average_speed_mb_s
             );
-            if summary.unmarked_files > 0 {
-                eprintln!(
-                    "warning: files without the internet mark: {}. Windows will not warn before it opens them.",
-                    summary.unmarked_files
-                );
-            }
         }
         Commands::Test { archive, password } => {
             let tracker = make_cli_tracker("test");

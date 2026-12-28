@@ -7,13 +7,13 @@
 use std::fs::File;
 use std::io;
 use std::path::{Path, PathBuf};
-use std::sync::atomic::{AtomicU64, Ordering};
+use std::sync::Mutex;
 
 /// The mark to put on every extracted file. Empty when the archive has none.
 #[derive(Debug, Default)]
 pub struct ZoneMark {
     zone: Option<u8>,
-    missed: AtomicU64,
+    missed: Mutex<Vec<PathBuf>>,
 }
 
 impl ZoneMark {
@@ -21,7 +21,7 @@ impl ZoneMark {
     pub fn of_archive(volumes: &[PathBuf]) -> Self {
         Self {
             zone: volumes.iter().filter_map(|path| read_zone(path)).max(),
-            missed: AtomicU64::new(0),
+            ..Default::default()
         }
     }
 
@@ -34,16 +34,19 @@ impl ZoneMark {
     }
 
     /// Puts the mark on an existing file. FAT and some network drives cannot store it. That is no
-    /// reason to refuse the file, but the user must know, so these files are counted.
+    /// reason to refuse the file, but the user must know, so these files are remembered.
     fn apply(&self, path: &Path) {
         if self.zone.is_some_and(|zone| write_zone(path, zone).is_err()) {
-            self.missed.fetch_add(1, Ordering::Relaxed);
+            if let Ok(mut missed) = self.missed.lock() {
+                missed.push(path.to_path_buf());
+            }
         }
     }
 
-    /// Number of files that should have the mark but could not get it.
+    /// Number of files on the disk that should have the mark but could not get it. Files that were
+    /// removed again after an error or a cancel do not count.
     pub fn missed(&self) -> u64 {
-        self.missed.load(Ordering::Relaxed)
+        self.missed.lock().map_or(0, |missed| missed.iter().filter(|path| path.exists()).count() as u64)
     }
 }
 
@@ -106,13 +109,23 @@ mod tests {
     #[cfg(windows)]
     #[test]
     fn files_that_cannot_store_the_mark_are_counted() {
+        use std::os::windows::fs::OpenOptionsExt;
         let dir = tempfile::TempDir::new().unwrap();
         let mark = ZoneMark { zone: Some(3), ..Default::default() };
         mark.create_file(&dir.path().join("a.txt")).unwrap();
         assert_eq!(mark.missed(), 0);
-        // A stream cannot be written below a folder that does not exist.
-        mark.apply(&dir.path().join("missing").join("a.txt"));
+
+        // Another program that has the stream open keeps us from writing it.
+        let path = dir.path().join("b.txt");
+        std::fs::write(&path, "old").unwrap();
+        let stream = stream_path(&path).unwrap();
+        std::fs::write(&stream, "old").unwrap();
+        let open = std::fs::OpenOptions::new().read(true).share_mode(0).open(&stream).unwrap();
+        mark.create_file(&path).unwrap();
         assert_eq!(mark.missed(), 1);
+        drop(open);
+        std::fs::remove_file(&path).unwrap();
+        assert_eq!(mark.missed(), 0, "a removed file needs no warning");
     }
 
     #[test]
