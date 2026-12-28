@@ -1464,29 +1464,38 @@ impl RustyRarApp {
             ctx.request_repaint();
             return;
         }
-        let holding = ctx.input(|i| i.pointer.primary_down());
         let inside = ctx.input(|i| i.pointer.interact_pos().is_some());
-        // Wait until the pointer leaves the window before starting the drag.
+        let primary_down = ctx.input(|i| i.pointer.primary_down());
+        // While the pointer is still inside the window, do not start the drag.
         // Starting it inside would drop the files back into this app.
-        if holding && inside {
-            ctx.request_repaint();
+        if inside {
+            if primary_down {
+                // Still holding inside: wait for the pointer to leave.
+                ctx.request_repaint();
+                return;
+            }
+            // Released inside: copy to the clipboard instead.
+            self.drag_out_active = false;
+            let Some(files) = files else {
+                self.toast = Some(status);
+                return;
+            };
+            match drag_out::copy_files(&files) {
+                Ok(_) => self.toast = Some("Files copied to the clipboard.".to_owned()),
+                Err(err) => self.toast = Some(format!("Could not copy: {err}")),
+            }
             return;
         }
+        // Pointer left the window: start the real drag now.
         self.drag_out_active = false;
         let Some(files) = files else {
             // The extraction failed. Its error is already in the status line.
             self.toast = Some(status);
             return;
         };
-        let result = if holding {
-            drag_out::do_drag(&files)
-        } else {
-            drag_out::copy_files(&files).map(|_| false)
-        };
-        match result {
+        match drag_out::do_drag(&files) {
             Ok(true) => self.toast = Some("Drag finished. Check the folder you dropped into.".to_owned()),
-            Ok(false) if holding => self.toast = Some("Drag canceled: no drop target.".to_owned()),
-            Ok(false) => self.toast = Some("Files copied to the clipboard.".to_owned()),
+            Ok(false) => self.toast = Some("Drag canceled: no drop target.".to_owned()),
             Err(err) => self.toast = Some(format!("Could not start the drag: {err}")),
         }
     }
