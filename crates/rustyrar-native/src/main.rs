@@ -630,8 +630,6 @@ struct RustyRarApp {
     // Drag (swipe) selection over the file list.
     drag_start: Option<egui::Pos2>,
     drag_base: std::collections::BTreeSet<String>,
-    /// Set when the swipe leaves the window, so the files start a Windows drag.
-    drag_out_request: bool,
     last_error: Option<String>,
     toast: Option<String>,
 
@@ -732,7 +730,6 @@ impl RustyRarApp {
             select_anchor: None,
             drag_start: None,
             drag_base: Default::default(),
-            drag_out_request: false,
             last_error: None,
             toast: None,
             preview_path: None,
@@ -2039,7 +2036,7 @@ impl RustyRarApp {
                         }
                     }
                     if let Ok(PreviewContent::Image { base64_data, .. }) = &res {
-                        if let Ok(bytes) = base64::decode(base64_data) {
+                        if let Ok(bytes) = base64::Engine::decode(&base64::engine::general_purpose::STANDARD, base64_data) {
                             if let Ok(img) = image::load_from_memory(&bytes) {
                                 let rgba = img.to_rgba8();
                                 let size = [rgba.width() as usize, rgba.height() as usize];
