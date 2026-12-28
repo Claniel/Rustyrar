@@ -2,6 +2,7 @@ pub mod rar_fmt;
 pub mod sevenz_fmt;
 pub mod tar_fmt;
 pub mod zip_fmt;
+mod zip_names;
 pub mod zstd_fmt;
 
 use std::collections::HashSet;
