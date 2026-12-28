@@ -77,14 +77,17 @@ fn detect_legacy_encoding(
     };
 
     let high_bytes: usize = names.iter().flatten().filter(|b| !b.is_ascii()).count();
-    let system = system.filter(|enc| has_dense_high_bytes(names, 2) && fits(enc));
-    if high_bytes < ENOUGH_HIGH_BYTES && system.is_some() {
-        return system;
-    }
-    // The strict check would refuse katakana, whose second bytes are ASCII. With enough text the
-    // detector tells such names from accented letters by itself.
-    let reach = if high_bytes < ENOUGH_HIGH_BYTES { 1 } else { 2 };
-    if !has_dense_high_bytes(names, reach) {
+    let system = system.filter(|enc| fits(enc));
+    if high_bytes < ENOUGH_HIGH_BYTES {
+        if system.is_some() && has_dense_high_bytes(names, 2, 2) {
+            return system;
+        }
+        if !has_dense_high_bytes(names, 1, 2) {
+            return None;
+        }
+    } else if !has_dense_high_bytes(names, 2, 3) {
+        // The second bytes of katakana are ASCII, so the bytes need not be neighbours here. Two
+        // such bytes also occur in Western names ("g\x82n\x82ralit\x82s"); three rarely do.
         return None;
     }
 
@@ -108,18 +111,21 @@ fn detect_legacy_encoding(
 /// From this many non-ASCII bytes on, the names alone are enough to recognise the encoding.
 const ENOUGH_HIGH_BYTES: usize = 12;
 
-/// Whether most non-ASCII bytes have another one at most `reach` bytes away.
+/// Whether most non-ASCII bytes are part of a run, with at most `reach` bytes from one to the next.
+/// A run without direct neighbours needs `min_run` of them.
 ///
 /// Accented letters stand alone between ASCII letters ("M\x81ller"); those names are what CP437
 /// is right for. CJK and Cyrillic names have the bytes side by side, or every second byte when
 /// the second half of a double-byte character is ASCII.
-fn has_dense_high_bytes(names: &[Vec<u8>], reach: usize) -> bool {
+fn has_dense_high_bytes(names: &[Vec<u8>], reach: usize, min_run: usize) -> bool {
     let (mut dense, mut total) = (0usize, 0usize);
     for name in names {
-        for (i, _) in name.iter().enumerate().filter(|(_, b)| !b.is_ascii()) {
-            let near = &name[i.saturating_sub(reach)..name.len().min(i + reach + 1)];
-            total += 1;
-            dense += usize::from(near.iter().filter(|b| !b.is_ascii()).count() > 1);
+        let at: Vec<usize> = (0..name.len()).filter(|&i| !name[i].is_ascii()).collect();
+        for run in at.chunk_by(|a, b| b - a <= reach) {
+            total += run.len();
+            if run.len() >= min_run || run.windows(2).any(|pair| pair[1] - pair[0] == 1) {
+                dense += run.len();
+            }
         }
     }
     dense * 2 > total
@@ -223,6 +229,17 @@ mod tests {
         for system in [None, Some(SHIFT_JIS), Some(BIG5)] {
             let names = ["インストールマニュアル.pdf"];
             assert_eq!(detect(SHIFT_JIS, &names, system), Some(SHIFT_JIS));
+        }
+    }
+
+    #[test]
+    fn many_western_names_are_left_alone() {
+        // "généralités1.txt" and so on in CP437: 12 high bytes, some of them two apart.
+        let names: Vec<Vec<u8>> = (1..=4)
+            .map(|i| [&b"g\x82n\x82ralit\x82s"[..], format!("{i}.txt").as_bytes()].concat())
+            .collect();
+        for system in [None, Some(BIG5), Some(GBK), Some(SHIFT_JIS), Some(EUC_KR)] {
+            assert_eq!(detect_legacy_encoding(&names, system), None);
         }
     }
 
