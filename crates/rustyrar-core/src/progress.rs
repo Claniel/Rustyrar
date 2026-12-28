@@ -1,5 +1,5 @@
 use serde::{Deserialize, Serialize};
-use std::io::{self, Read, Write};
+use std::io::{self, Read, Seek, SeekFrom, Write};
 use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::time::{Duration, Instant};
@@ -278,6 +278,33 @@ impl<R: Read> Read for TrackedReader<'_, R> {
             self.tracker.inc_bytes(n as u64);
         }
         Ok(n)
+    }
+}
+
+/// Reader wrapper that only aborts on cancellation, for data that is not counted as progress.
+pub struct CancelReader<'a, R> {
+    inner: R,
+    cancel: &'a CancelToken,
+}
+
+impl<'a, R> CancelReader<'a, R> {
+    pub fn new(inner: R, cancel: &'a CancelToken) -> Self {
+        Self { inner, cancel }
+    }
+}
+
+impl<R: Read> Read for CancelReader<'_, R> {
+    fn read(&mut self, buf: &mut [u8]) -> io::Result<usize> {
+        self.cancel
+            .wait_if_paused()
+            .map_err(|_| cancelled_io_error())?;
+        self.inner.read(buf)
+    }
+}
+
+impl<R: Seek> Seek for CancelReader<'_, R> {
+    fn seek(&mut self, pos: SeekFrom) -> io::Result<u64> {
+        self.inner.seek(pos)
     }
 }
 

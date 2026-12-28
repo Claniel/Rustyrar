@@ -35,7 +35,7 @@ impl ZoneMark {
 
     /// Puts the mark on an existing file. FAT and some network drives cannot store it. That is no
     /// reason to refuse the file, but the user must know, so these files are remembered.
-    fn apply(&self, path: &Path) {
+    pub fn apply(&self, path: &Path) {
         if self.zone.is_some_and(|zone| write_zone(path, zone).is_err()) {
             if let Ok(mut missed) = self.missed.lock() {
                 missed.push(path.to_path_buf());

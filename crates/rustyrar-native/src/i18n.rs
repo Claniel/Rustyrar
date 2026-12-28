@@ -367,6 +367,10 @@ static UK: &[(&str, &str)] = &[
         "Files without the internet mark: {}. Windows will not warn before it opens them.",
         "Файли без позначки «з інтернету»: {}. Windows не попередить перед їх відкриттям.",
     ),
+    ("File name encoding", "Кодування імен файлів"),
+    ("Automatic", "Автоматично"),
+    ("Save a copy with UTF-8 names", "Зберегти копію з іменами UTF-8"),
+    ("Saving a copy with UTF-8 names...", "Збереження копії з іменами UTF-8…"),
 ];
 
 static ES: &[(&str, &str)] = &[
@@ -519,6 +523,10 @@ static ES: &[(&str, &str)] = &[
         "Files without the internet mark: {}. Windows will not warn before it opens them.",
         "Archivos sin la marca de Internet: {}. Windows no avisará antes de abrirlos.",
     ),
+    ("File name encoding", "Codificación de nombres"),
+    ("Automatic", "Automática"),
+    ("Save a copy with UTF-8 names", "Guardar una copia con nombres UTF-8"),
+    ("Saving a copy with UTF-8 names...", "Guardando una copia con nombres UTF-8..."),
 ];
 
 static TR: &[(&str, &str)] = &[
@@ -671,6 +679,10 @@ static TR: &[(&str, &str)] = &[
         "Files without the internet mark: {}. Windows will not warn before it opens them.",
         "İnternet işareti olmayan dosyalar: {}. Windows bunları açmadan önce uyarmaz.",
     ),
+    ("File name encoding", "Dosya adı kodlaması"),
+    ("Automatic", "Otomatik"),
+    ("Save a copy with UTF-8 names", "UTF-8 adlarla kopyasını kaydet"),
+    ("Saving a copy with UTF-8 names...", "UTF-8 adlarla kopya kaydediliyor..."),
 ];
 
 static DE: &[(&str, &str)] = &[
@@ -823,6 +835,10 @@ static DE: &[(&str, &str)] = &[
         "Files without the internet mark: {}. Windows will not warn before it opens them.",
         "Dateien ohne Internet-Markierung: {}. Windows warnt vor dem Öffnen nicht.",
     ),
+    ("File name encoding", "Kodierung der Dateinamen"),
+    ("Automatic", "Automatisch"),
+    ("Save a copy with UTF-8 names", "Kopie mit UTF-8-Namen speichern"),
+    ("Saving a copy with UTF-8 names...", "Kopie mit UTF-8-Namen wird gespeichert..."),
 ];
 
 static FR: &[(&str, &str)] = &[
@@ -975,6 +991,10 @@ static FR: &[(&str, &str)] = &[
         "Files without the internet mark: {}. Windows will not warn before it opens them.",
         "Fichiers sans la marque Internet : {}. Windows n’avertira pas avant de les ouvrir.",
     ),
+    ("File name encoding", "Encodage des noms de fichiers"),
+    ("Automatic", "Automatique"),
+    ("Save a copy with UTF-8 names", "Enregistrer une copie avec des noms UTF-8"),
+    ("Saving a copy with UTF-8 names...", "Enregistrement d'une copie avec des noms UTF-8..."),
 ];
 
 static PT: &[(&str, &str)] = &[
@@ -1127,6 +1147,10 @@ static PT: &[(&str, &str)] = &[
         "Files without the internet mark: {}. Windows will not warn before it opens them.",
         "Arquivos sem a marca da Internet: {}. O Windows não avisará antes de abri-los.",
     ),
+    ("File name encoding", "Codificação dos nomes"),
+    ("Automatic", "Automática"),
+    ("Save a copy with UTF-8 names", "Salvar uma cópia com nomes UTF-8"),
+    ("Saving a copy with UTF-8 names...", "Salvando uma cópia com nomes UTF-8..."),
 ];
 
 static RU: &[(&str, &str)] = &[
@@ -1279,6 +1303,10 @@ static RU: &[(&str, &str)] = &[
         "Files without the internet mark: {}. Windows will not warn before it opens them.",
         "Файлы без метки «из интернета»: {}. Windows не предупредит перед их открытием.",
     ),
+    ("File name encoding", "Кодировка имён файлов"),
+    ("Automatic", "Автоматически"),
+    ("Save a copy with UTF-8 names", "Сохранить копию с именами в UTF-8"),
+    ("Saving a copy with UTF-8 names...", "Сохранение копии с именами в UTF-8..."),
 ];
 
 static ZH_HANT: &[(&str, &str)] = &[
@@ -1431,6 +1459,11 @@ static ZH_HANT: &[(&str, &str)] = &[
         "Files without the internet mark: {}. Windows will not warn before it opens them.",
         "沒有「來自網路」標記的檔案：{} 個。Windows 開啟前不會警告。",
     ),
+    ("File name encoding", "檔名編碼"),
+    ("Automatic", "自動"),
+    ("Save a copy with UTF-8 names", "另存檔名為 UTF-8 的複本"),
+    ("Saving a copy with UTF-8 names...", "正在另存檔名為 UTF-8 的複本..."),
+    ("Big5-UAO", "Big5（Unicode 補完計畫）"),
 ];
 
 static ZH_HANS: &[(&str, &str)] = &[
@@ -1583,6 +1616,11 @@ static ZH_HANS: &[(&str, &str)] = &[
         "Files without the internet mark: {}. Windows will not warn before it opens them.",
         "没有“来自网络”标记的文件：{} 个。Windows 打开前不会警告。",
     ),
+    ("File name encoding", "文件名编码"),
+    ("Automatic", "自动"),
+    ("Save a copy with UTF-8 names", "另存文件名为 UTF-8 的副本"),
+    ("Saving a copy with UTF-8 names...", "正在另存文件名为 UTF-8 的副本..."),
+    ("Big5-UAO", "Big5（Unicode 补完计划）"),
 ];
 
 static JA: &[(&str, &str)] = &[
@@ -1735,6 +1773,11 @@ static JA: &[(&str, &str)] = &[
         "Files without the internet mark: {}. Windows will not warn before it opens them.",
         "「インターネットから取得」の印がないファイル：{} 件。開くときに Windows の警告は出ません。",
     ),
+    ("File name encoding", "ファイル名の文字コード"),
+    ("Automatic", "自動"),
+    ("Save a copy with UTF-8 names", "ファイル名を UTF-8 にしたコピーを保存"),
+    ("Saving a copy with UTF-8 names...", "ファイル名を UTF-8 にしたコピーを保存中..."),
+    ("Big5-UAO", "Big5（Unicode 補完計画）"),
 ];
 
 static ID: &[(&str, &str)] = &[
@@ -1900,6 +1943,10 @@ static ID: &[(&str, &str)] = &[
         "Files without the internet mark: {}. Windows will not warn before it opens them.",
         "Berkas tanpa tanda internet: {}. Windows tidak akan memperingatkan sebelum membukanya.",
     ),
+    ("File name encoding", "Pengodean nama berkas"),
+    ("Automatic", "Otomatis"),
+    ("Save a copy with UTF-8 names", "Simpan salinan dengan nama UTF-8"),
+    ("Saving a copy with UTF-8 names...", "Menyimpan salinan dengan nama UTF-8..."),
 ];
 
 #[cfg(test)]

@@ -5,43 +5,126 @@
 //! Shift_JIS, EUC-KR, CP866) without marking them, so reading those names as CP437 gives garbage.
 
 use chardetng::EncodingDetector;
-use encoding_rs::{BIG5, EUC_KR, Encoding, GBK, IBM866, SHIFT_JIS};
+use encoding_rs::{BIG5, EUC_KR, Encoding, GBK, IBM866, SHIFT_JIS, UTF_8};
 use std::io::{Read, Seek};
 use zip::ZipArchive;
 
 use crate::RustyRarError;
+use crate::model::NameEncoding;
 
 /// Decoded names of all entries, in index order.
+pub struct EntryNames {
+    pub names: Vec<String>,
+    /// How the names without a UTF-8 mark were read. `None` when there are no such names.
+    pub encoding: Option<NameEncoding>,
+}
+
+/// Decodes the names of all entries.
 ///
 /// Listing and extraction must agree on the names, so both take them from here.
 pub fn decode_entry_names<R: Read + Seek>(
     archive: &ZipArchive<R>,
-) -> Result<Vec<String>, RustyRarError> {
+    choice: NameEncoding,
+) -> Result<EntryNames, RustyRarError> {
     let mut unmarked = Vec::new();
     for i in 0..archive.len() {
         let entry = archive.by_index_data(i)?;
-        if !is_marked_utf8(&entry) && !entry.name_raw().is_ascii() {
+        if needs_utf8_name(&entry) {
             unmarked.push(entry.name_raw().to_vec());
         }
     }
     let encoding = if unmarked.is_empty() {
         None
+    } else if choice != NameEncoding::Auto {
+        Some(choice)
     } else {
-        detect_legacy_encoding(&unmarked, system_encoding())
+        Some(detect_encoding(&unmarked))
     };
 
-    (0..archive.len())
+    let names = (0..archive.len())
         .map(|i| {
             let entry = archive.by_index_data(i)?;
-            let raw = entry.name_raw();
             match encoding {
-                Some(enc) if !raw.is_ascii() && !is_marked_utf8(&entry) => {
-                    Ok(enc.decode_without_bom_handling(raw).0.into_owned())
+                Some(encoding) if needs_utf8_name(&entry) => {
+                    // Without a choice, each name that is valid UTF-8 is read as such.
+                    if choice == NameEncoding::Auto && encoding == NameEncoding::Cp437 {
+                        return Ok(entry.name()?.into_owned());
+                    }
+                    Ok(decode_name(entry.name_raw(), encoding))
                 }
-                // UTF-8 when the bytes are valid UTF-8, CP437 otherwise.
                 _ => Ok(entry.name()?.into_owned()),
             }
         })
+        .collect::<Result<_, RustyRarError>>()?;
+    Ok(EntryNames { names, encoding })
+}
+
+/// Whether the name is not ASCII and the archive does not say how to read it.
+pub fn needs_utf8_name(entry: &zip::read::ZipFileEntry<'_>) -> bool {
+    !entry.name_raw().is_ascii() && !is_marked_utf8(entry)
+}
+
+fn detect_encoding(names: &[Vec<u8>]) -> NameEncoding {
+    match detect_legacy_encoding(names, system_encoding()) {
+        Some(enc) if enc == BIG5 => NameEncoding::Big5,
+        Some(enc) if enc == GBK => NameEncoding::Gbk,
+        Some(enc) if enc == SHIFT_JIS => NameEncoding::ShiftJis,
+        Some(enc) if enc == EUC_KR => NameEncoding::EucKr,
+        Some(enc) if enc == IBM866 => NameEncoding::Cp866,
+        _ if names.iter().all(|name| std::str::from_utf8(name).is_ok()) => NameEncoding::Utf8,
+        _ => NameEncoding::Cp437,
+    }
+}
+
+/// Bytes that are not valid in the encoding become U+FFFD.
+fn decode_name(raw: &[u8], encoding: NameEncoding) -> String {
+    let encoding = match encoding {
+        NameEncoding::Auto | NameEncoding::Utf8 => UTF_8,
+        NameEncoding::Big5 => BIG5,
+        NameEncoding::Gbk => GBK,
+        NameEncoding::ShiftJis => SHIFT_JIS,
+        NameEncoding::EucKr => EUC_KR,
+        NameEncoding::Cp866 => IBM866,
+        NameEncoding::Big5Uao => return decode_big5_uao(raw),
+        NameEncoding::Cp437 => return decode_cp437(raw),
+    };
+    encoding.decode_without_bom_handling(raw).0.into_owned()
+}
+
+fn decode_big5_uao(raw: &[u8]) -> String {
+    /// See `big5_uao.LICENSE` for the source and the layout.
+    static TABLE: &[u8; 126 * 157 * 2] = include_bytes!("big5_uao.bin");
+    let mut out = String::with_capacity(raw.len());
+    let mut bytes = raw.iter().copied().peekable();
+    while let Some(lead) = bytes.next() {
+        if lead.is_ascii() {
+            out.push(lead as char);
+            continue;
+        }
+        let trail = match bytes.peek() {
+            Some(b @ 0x40..=0x7E) => Some(b - 0x40),
+            Some(b @ 0xA1..=0xFE) => Some(b - 0xA1 + 63),
+            _ => None,
+        };
+        let (0x81..=0xFE, Some(trail)) = (lead, trail) else {
+            out.push(char::REPLACEMENT_CHARACTER);
+            continue;
+        };
+        bytes.next();
+        let at = (usize::from(lead - 0x81) * 157 + usize::from(trail)) * 2;
+        let unit = u16::from_le_bytes([TABLE[at], TABLE[at + 1]]);
+        out.push(char::from_u32(unit.into()).unwrap_or(char::REPLACEMENT_CHARACTER));
+    }
+    out
+}
+
+/// `encoding_rs` has no CP437, and the `zip` crate only uses it for names that are not UTF-8.
+fn decode_cp437(raw: &[u8]) -> String {
+    const HIGH: &str = "ÇüéâäàåçêëèïîìÄÅÉæÆôöòûùÿÖÜ¢£¥₧ƒáíóúñÑªº¿⌐¬½¼¡«»░▒▓│┤╡╢╖╕╣║╗╝╜╛┐\
+                        └┴┬├─┼╞╟╚╔╩╦╠═╬╧╨╤╥╙╘╒╓╫╪┘┌█▄▌▐▀αßΓπΣσµτΦΘΩδ∞φε∩≡±≥≤⌠⌡÷≈°∙·√ⁿ²■\u{A0}";
+    let high: Vec<char> = HIGH.chars().collect();
+    raw.iter()
+        .map(|&b| if b.is_ascii() { b as char } else { high[usize::from(b) - 128] })
         .collect()
 }
 
@@ -174,6 +257,31 @@ fn encoding_for_locale(locale: &str) -> Option<&'static Encoding> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn unicode_at_on_names_need_the_manual_choice() {
+        // "会議録", "桜" and "気" in Big5-UAO; "日本" is plain Big5.
+        for (raw, name) in UAO_NAMES {
+            assert_eq!(decode_name(raw, NameEncoding::Big5Uao), *name);
+            assert_ne!(decode_name(raw, NameEncoding::Big5), *name);
+        }
+        assert_eq!(decode_name(b"\xA4\xE9\xA5\xBB.txt", NameEncoding::Big5Uao), "日本.txt");
+        // A cut character and bytes outside the table.
+        assert_eq!(decode_name(b"a\xA4", NameEncoding::Big5Uao), "a\u{FFFD}");
+        assert_eq!(decode_name(b"\x80\xFF.txt", NameEncoding::Big5Uao), "\u{FFFD}\u{FFFD}.txt");
+    }
+
+    const UAO_NAMES: &[(&[u8], &str)] = &[
+        (b"\x85\xD1\xC4\xB3\x93\xF7.txt", "会議録.txt"),
+        (b"\x92Q\xC7U\x92n\xAB\xF9\xC7H.txt", "桜の気持ち.txt"),
+        (b"\x8A\xE9\xCA^\x84\xF2\x86I.txt", "简体测试.txt"),
+    ];
+
+    #[test]
+    fn cp437_can_be_chosen_for_names_that_are_valid_utf8() {
+        assert_eq!(decode_name(b"M\x81ller", NameEncoding::Cp437), "Müller");
+        assert_eq!(decode_name(b"\xC3\xA9\xFF", NameEncoding::Cp437), "├⌐\u{A0}");
+    }
 
     fn detect(
         encoding: &'static Encoding,

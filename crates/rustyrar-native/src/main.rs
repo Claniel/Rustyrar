@@ -18,8 +18,8 @@ use eframe::egui::{
 };
 use mica::{ACCENT, Icon, Kind, Palette};
 use rustyrar_core::{
-    create_archive, extract_archive, list_archive, test_archive, ArchiveEntry, ArchiveFormat,
-    ArchiveListing, CancelToken, CompressionLevel, CreateOptions, ExtractOptions, ExtractTarget,
+    create_archive, extract_archive, list_archive_with, test_archive, ArchiveEntry, ArchiveFormat,
+    ArchiveListing, CancelToken, CompressionLevel, CreateOptions, ExtractOptions, ExtractTarget, NameEncoding,
     OperationSummary, PreviewContent, ProgressTracker, RustyRarError, TestSummary,
 };
 use i18n::Language;
@@ -121,6 +121,8 @@ enum Action {
     ExtractTo,
     Smart,
     Test,
+    SetNameEncoding(NameEncoding),
+    SaveUtf8Copy,
     Find,
     Info,
     Settings,
@@ -612,6 +614,10 @@ struct RustyRarApp {
     listing: Option<ArchiveListing>,
     /// Entries whose names have hidden direction marks, so they can show a false file type.
     disguised_names: usize,
+    /// Chosen encoding for the unmarked file names of `listing`.
+    name_encoding: NameEncoding,
+    /// Encoding of the archive that is being read. It belongs to `listing` only after a success.
+    open_encoding: NameEncoding,
     current_dir: String,
     archive_password: String,
     last_op: Option<PasswordRetry>,
@@ -717,6 +723,8 @@ impl RustyRarApp {
             logo_tex,
             listing: None,
             disguised_names: 0,
+            name_encoding: NameEncoding::Auto,
+            open_encoding: NameEncoding::Auto,
             current_dir: String::new(),
             archive_password: String::new(),
             last_op: None,
@@ -896,6 +904,12 @@ impl RustyRarApp {
         // A password typed for one archive must not be reused for the next one.
         self.archive_password.clear();
         self.password_prompt = None;
+        self.read_archive(path, then_extract, NameEncoding::Auto);
+    }
+
+    /// Reads the file list with the password in use and the given name encoding.
+    fn read_archive(&mut self, path: PathBuf, then_extract: bool, encoding: NameEncoding) {
+        self.open_encoding = encoding;
         let (tx, rx) = std::sync::mpsc::channel();
         self.open_rx = Some(rx);
         self.open_path = Some(path.clone());
@@ -918,8 +932,9 @@ impl RustyRarApp {
             s.current_file.clear();
             s.status = i18n::trf(self.language, "Reading {}...", &[&name]);
         }
+        let password = (!self.archive_password.is_empty()).then(|| self.archive_password.clone());
         thread::spawn(move || {
-            let res = list_archive(&path, None).map_err(|e| e.to_string());
+            let res = list_archive_with(&path, password.as_deref(), encoding).map_err(|e| e.to_string());
             let _ = tx.send(res);
         });
     }
@@ -978,6 +993,7 @@ impl RustyRarApp {
             .filter(|e| rustyrar_core::has_hidden_direction(&e.path))
             .count();
         self.listing = Some(listing);
+        self.name_encoding = self.open_encoding;
         self.current_dir.clear();
         // A filter typed for an earlier archive must not flatten the new one.
         self.filter.clear();
@@ -1064,7 +1080,7 @@ impl RustyRarApp {
 
     fn open_with_current_password(&mut self, path: PathBuf) {
         let pw = (!self.archive_password.is_empty()).then_some(self.archive_password.as_str());
-        match list_archive(&path, pw) {
+        match list_archive_with(&path, pw, self.open_encoding) {
             Ok(listing) => {
                 self.apply_listing(path.clone(), listing);
                 if std::mem::replace(&mut self.pending_extract, false) {
@@ -1074,6 +1090,14 @@ impl RustyRarApp {
             Err(e) => {
                 self.handle_op_error(e.to_string(), Some(PasswordRetry::Open(path)));
             }
+        }
+    }
+
+    /// The chosen name encoding belongs to the open archive. Finder can extract another one.
+    fn encoding_for(&self, archive: &std::path::Path) -> NameEncoding {
+        match &self.listing {
+            Some(l) if l.archive_path == archive => self.name_encoding,
+            _ => NameEncoding::Auto,
         }
     }
 
@@ -1277,6 +1301,7 @@ impl RustyRarApp {
         let cancel = self.cancel.clone();
         let shared = self.shared.clone();
         let password = (!self.archive_password.is_empty()).then(|| self.archive_password.clone());
+        let name_encoding = self.encoding_for(&archive_path);
         let lang = self.language;
         {
             let mut s = shared.lock().unwrap();
@@ -1303,6 +1328,7 @@ impl RustyRarApp {
                 password,
                 selected_entries,
                 overwrite,
+                name_encoding,
             };
             let res = extract_archive(&opts, 0, &tracker, &cancel).map_err(|e| e.to_string());
             let mut s = shared.lock().unwrap();
@@ -1355,6 +1381,7 @@ impl RustyRarApp {
         let cancel = self.cancel.clone();
         let shared = self.shared.clone();
         let password = if self.archive_password.is_empty() { None } else { Some(self.archive_password.clone()) };
+        let name_encoding = self.encoding_for(&archive_path);
         // Zip bomb check.
         if let Some(ratio) = self.zip_bomb_ratio(&archive_path) {
             let mut s = self.shared.lock().unwrap();
@@ -1389,6 +1416,7 @@ impl RustyRarApp {
                 password,
                 selected_entries: entries,
                 overwrite: true,
+                name_encoding,
             };
             let res = extract_archive(&opts, 0, &tracker, &cancel);
             let ok = res.is_ok();
@@ -1751,6 +1779,33 @@ impl RustyRarApp {
         Ok(())
     }
 
+    /// Saves a copy of the open ZIP archive with UTF-8 names, then opens the copy.
+    fn start_utf8_copy(&mut self, archive_path: PathBuf, output: PathBuf) {
+        self.cancel = CancelToken::new();
+        let cancel = self.cancel.clone();
+        let shared = self.shared.clone();
+        let encoding = self.name_encoding;
+        {
+            let mut s = shared.lock().unwrap();
+            s.busy = true;
+            s.done = false;
+            s.had_error = false;
+            s.progress_pct = 0.0;
+            s.current_file.clear();
+            s.status = i18n::tr(self.language, "Saving a copy with UTF-8 names...").to_owned();
+        }
+        thread::spawn(move || {
+            let tracker = Self::make_tracker("copy", shared.clone());
+            let res = rustyrar_core::save_with_utf8_names(&archive_path, &output, encoding, true, &tracker, &cancel)
+                .map_err(|e| e.to_string());
+            let mut s = shared.lock().unwrap();
+            s.busy = false;
+            s.done = true;
+            s.had_error = res.is_err();
+            s.result = Some(OpResult::Create(res));
+        });
+    }
+
     fn start_test(&mut self, archive_path: PathBuf) {
         self.last_op = Some(PasswordRetry::Test(archive_path.clone()));
         self.cancel = CancelToken::new();
@@ -1960,11 +2015,12 @@ impl RustyRarApp {
                 if let Some(l) = &self.listing {
                     let archive_path = l.archive_path.clone();
                     let password = if self.archive_password.is_empty() { None } else { Some(self.archive_password.clone()) };
+                    let encoding = self.name_encoding;
                     self.preview_loading = true;
                     let (tx, rx) = std::sync::mpsc::channel();
                     self.preview_rx = Some(rx);
                     thread::spawn(move || {
-                        let res = rustyrar_core::preview_entry(&archive_path, &path, password.as_deref())
+                        let res = rustyrar_core::preview_entry_with(&archive_path, &path, password.as_deref(), encoding)
                             .map_err(|e| e.to_string());
                         let _ = tx.send(res);
                     });
@@ -2274,6 +2330,16 @@ impl RustyRarApp {
                 }
             }
             (Action::Test, Some(a)) => self.start_test(a),
+            (Action::SetNameEncoding(encoding), Some(a)) => {
+                self.read_archive(a, false, encoding);
+            }
+            (Action::SaveUtf8Copy, Some(a)) => {
+                let stem = rustyrar_core::archive_folder_stem(&a);
+                let name = format!("{stem} (UTF-8).zip");
+                if let Some(out) = dialogs::save_archive_dialog(lang, a.parent(), &name, "zip") {
+                    self.start_utf8_copy(a, out);
+                }
+            }
             (Action::Find, Some(_)) => ctx.memory_mut(|m| m.request_focus(Id::new(FILTER_ID))),
             (Action::Info, Some(_)) => self.show_details = !self.show_details,
             (Action::Settings, _) => self.show_settings = true,
@@ -2459,6 +2525,54 @@ impl RustyRarApp {
         }
     }
 
+    /// Encoding of the file names, for an archive that does not say it.
+    fn draw_name_encoding(
+        &self,
+        ui: &mut egui::Ui,
+        p: &Palette,
+        used: NameEncoding,
+        ready: bool,
+    ) -> Option<Action> {
+        let lang = self.language;
+        let label = |encoding: NameEncoding| {
+            let name = i18n::tr(lang, encoding.label());
+            if encoding == NameEncoding::Auto && self.name_encoding == NameEncoding::Auto {
+                format!("{name} ({})", i18n::tr(lang, used.label()))
+            } else {
+                name.to_owned()
+            }
+        };
+        let (row, _) = ui.allocate_exact_size(vec2(ui.available_width(), 42.0), Sense::hover());
+        let mut ui = ui.new_child(
+            UiBuilder::new()
+                .max_rect(row.shrink2(vec2(12.0, 4.0)))
+                .layout(Layout::left_to_right(Align::Center)),
+        );
+        ui.add_enabled_ui(ready, |ui| {
+            let mut action = None;
+            let mut chosen = self.name_encoding;
+            ui.label(RichText::new(i18n::tr(lang, "File name encoding")).size(13.0).color(p.sub));
+            egui::ComboBox::from_id_salt("name_encoding")
+                .width(170.0)
+                .height(360.0)
+                .selected_text(label(chosen))
+                .show_ui(ui, |ui| {
+                    for encoding in NameEncoding::ALL {
+                        ui.selectable_value(&mut chosen, encoding, label(encoding));
+                    }
+                });
+            if chosen != self.name_encoding {
+                action = Some(Action::SetNameEncoding(chosen));
+            }
+            let save = i18n::tr(lang, "Save a copy with UTF-8 names");
+            if mica::button(ui, p, save, None, Kind::Normal, ready, 0.0).clicked() {
+                action = Some(Action::SaveUtf8Copy);
+            }
+            action
+        })
+        .inner
+    }
+
     /// File list of the current folder. Only the visible rows are drawn, so it needs no limit.
     fn draw_entries(&mut self, ui: &mut egui::Ui, p: &Palette, l: &ArchiveListing, ready: bool) -> Option<Action> {
         const ROW: f32 = 34.0;
@@ -2475,6 +2589,7 @@ impl RustyRarApp {
         let lang = self.language;
         ui.spacing_mut().item_spacing.y = 0.0;
         self.draw_breadcrumbs(ui, p, l);
+        let mut action = l.name_encoding.and_then(|used| self.draw_name_encoding(ui, p, used, ready));
         if self.disguised_names > 0 {
             let key = "File names with hidden direction marks: {}. Check the real file type before you open them.";
             let text = i18n::trf(lang, key, &[&self.disguised_names.to_string()]);
@@ -2489,7 +2604,6 @@ impl RustyRarApp {
         let filter_lower = self.filter.trim().to_lowercase();
         let show_up = filter_lower.is_empty() && !self.current_dir.is_empty();
         let rows = build_dir_view(&l.entries, &self.current_dir, &filter_lower);
-        let mut action = None;
         let mut navigate_to: Option<String> = None;
 
         let ctx = ui.ctx().clone();
@@ -2548,7 +2662,7 @@ impl RustyRarApp {
             ui.vertical_centered(|ui| {
                 ui.label(RichText::new(i18n::tr(lang, "Nothing to show")).color(p.sub));
             });
-            return None;
+            return action;
         }
         let first = usize::from(show_up);
         let table_rect = ui.clip_rect();
@@ -3612,7 +3726,7 @@ impl RustyRarApp {
             Ok(v) => v,
             Err(_) => return,
         };
-        if let Some(out) = dialogs::save_archive_dialog(self.language, &default_name, ext) {
+        if let Some(out) = dialogs::save_archive_dialog(self.language, None, &default_name, ext) {
             let pw = (!self.create_password.is_empty()).then(|| self.create_password.clone());
             let inputs = self.create_inputs.clone();
             // The main window shows the progress.
@@ -4401,6 +4515,7 @@ mod zip_bomb_tests {
             entry_count: 1,
             folder_count: 0,
             has_encrypted_entries: false,
+            name_encoding: None,
             entries: Vec::new(),
         }
     }

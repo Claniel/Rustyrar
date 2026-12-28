@@ -1,16 +1,18 @@
 use rayon::prelude::*;
+use std::collections::HashSet;
 use std::fs::{self, File};
 use std::io::{self, BufReader, BufWriter, Read, Write};
 use std::path::Path;
 use zip::write::SimpleFileOptions;
 use zip::{AesMode, CompressionMethod, ZipArchive, ZipWriter};
 
-use crate::formats::zip_names::{decode_entry_names, is_dir_name};
+use crate::formats::zip_names::{EntryNames, decode_entry_names, is_dir_name};
 use crate::formats::{
     build_listing_from_volumes, collect_input_items, make_entry, matches_selection,
 };
 use crate::model::{
-    ArchiveFormat, ArchiveListing, CompressionLevel, OperationSummary, PreviewContent, TestSummary,
+    ArchiveFormat, ArchiveListing, CompressionLevel, NameEncoding, OperationSummary, PreviewContent,
+    TestSummary,
 };
 use crate::preview::{build_preview, max_preview_bytes_for_entry};
 use crate::progress::{CancelToken, ProgressTracker, TrackedWriter};
@@ -19,11 +21,15 @@ use crate::volume::{ArchiveSink, MultiVolumeReader, resolve_volume_set};
 use crate::zone_mark::ZoneMark;
 use crate::RustyRarError;
 
-pub fn list_zip(path: &Path, password: Option<&str>) -> Result<ArchiveListing, RustyRarError> {
+pub fn list_zip(
+    path: &Path,
+    password: Option<&str>,
+    encoding: NameEncoding,
+) -> Result<ArchiveListing, RustyRarError> {
     let vol_set = resolve_volume_set(path)?;
     let reader = BufReader::new(MultiVolumeReader::open(&vol_set)?);
     let mut archive = ZipArchive::new(reader)?;
-    let names = decode_entry_names(&archive)?;
+    let EntryNames { names, encoding } = decode_entry_names(&archive, encoding)?;
     let mut entries = Vec::with_capacity(archive.len());
 
     for (i, name) in names.iter().enumerate() {
@@ -127,7 +133,9 @@ pub fn list_zip(path: &Path, password: Option<&str>) -> Result<ArchiveListing, R
         }
     }
 
-    build_listing_from_volumes(&vol_set, ArchiveFormat::Zip, entries)
+    let mut listing = build_listing_from_volumes(&vol_set, ArchiveFormat::Zip, entries)?;
+    listing.name_encoding = encoding;
+    Ok(listing)
 }
 
 enum PreparedZipPayload {
@@ -273,6 +281,7 @@ pub fn extract_zip(
     password: Option<&str>,
     selected: &[String],
     overwrite: bool,
+    encoding: NameEncoding,
     mark: &ZoneMark,
     threads: usize,
     tracker: &ProgressTracker,
@@ -285,9 +294,10 @@ pub fn extract_zip(
     let mut partial_guard = super::PartialFileGuard::new(cancel.clone());
 
     let mut index_archive = ZipArchive::new(BufReader::new(MultiVolumeReader::open(&vol_set)?))?;
-    let names = decode_entry_names(&index_archive)?;
+    let names = decode_entry_names(&index_archive, encoding)?.names;
     let mut file_indices: Vec<usize> = Vec::new();
     let mut total_bytes = 0u64;
+    let mut targets: HashSet<String> = HashSet::new();
 
     for (i, raw_name) in names.iter().enumerate() {
         cancel.check()?;
@@ -325,6 +335,13 @@ pub fn extract_zip(
             }
             if target.exists() && !overwrite {
                 return Err(RustyRarError::AlreadyExists(target.display().to_string()));
+            }
+            // Some encodings have two codes for one character, so different entries can get the
+            // same name. One of them would be lost.
+            if let Some(name) = targets.replace(norm) {
+                return Err(RustyRarError::InvalidInput(format!(
+                    "two files in the archive have the name '{name}' with this name encoding"
+                )));
             }
             if !target.exists() {
                 partial_guard.track(target.clone());
@@ -421,7 +438,7 @@ pub fn test_zip(
     cancel.check()?;
     let vol_set = resolve_volume_set(archive_path)?;
     let mut archive = ZipArchive::new(BufReader::new(MultiVolumeReader::open(&vol_set)?))?;
-    let names = decode_entry_names(&archive)?;
+    let names = decode_entry_names(&archive, NameEncoding::Auto)?.names;
     let total_files = archive.len() as u64;
     tracker.set_totals(total_files, 0);
     let mut tested = 0u64;
@@ -467,13 +484,14 @@ pub fn preview_zip(
     archive_path: &Path,
     entry_path: &str,
     password: Option<&str>,
+    encoding: NameEncoding,
 ) -> Result<PreviewContent, RustyRarError> {
     let target_norm = normalize_archive_entry_path(entry_path)?;
     let max_bytes = max_preview_bytes_for_entry(&target_norm);
     let vol_set = resolve_volume_set(archive_path)?;
     let mut archive = ZipArchive::new(BufReader::new(MultiVolumeReader::open(&vol_set)?))?;
 
-    let names = decode_entry_names(&archive)?;
+    let names = decode_entry_names(&archive, encoding)?.names;
 
     for (i, name) in names.iter().enumerate() {
         if !normalize_archive_entry_path(name).is_ok_and(|norm| norm == target_norm) {
