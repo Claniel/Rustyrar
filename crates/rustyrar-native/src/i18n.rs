@@ -359,6 +359,14 @@ static UK: &[(&str, &str)] = &[
     ("Remove", "Видалити"),
     ("Minimize", "Згорнути"),
     ("Maximize", "Розгорнути"),
+    (
+        "File names with hidden direction marks: {}. Check the real file type before you open them.",
+        "Імена файлів із прихованими знаками напрямку: {}. Перш ніж відкривати, перевірте справжній тип файлу.",
+    ),
+    (
+        "Files without the internet mark: {}. Windows will not warn before it opens them.",
+        "Файли без позначки «з інтернету»: {}. Windows не попередить перед їх відкриттям.",
+    ),
 ];
 
 static ES: &[(&str, &str)] = &[
@@ -503,6 +511,14 @@ static ES: &[(&str, &str)] = &[
     ("Minimize", "Minimizar"),
     ("Maximize", "Maximizar"),
 
+    (
+        "File names with hidden direction marks: {}. Check the real file type before you open them.",
+        "Nombres de archivo con marcas de dirección ocultas: {}. Comprueba el tipo real antes de abrirlos.",
+    ),
+    (
+        "Files without the internet mark: {}. Windows will not warn before it opens them.",
+        "Archivos sin la marca de Internet: {}. Windows no avisará antes de abrirlos.",
+    ),
 ];
 
 static TR: &[(&str, &str)] = &[
@@ -647,6 +663,14 @@ static TR: &[(&str, &str)] = &[
     ("Minimize", "Simge durumuna küçült"),
     ("Maximize", "Ekranı kapla"),
 
+    (
+        "File names with hidden direction marks: {}. Check the real file type before you open them.",
+        "Gizli yön işareti içeren dosya adları: {}. Açmadan önce gerçek dosya türünü denetleyin.",
+    ),
+    (
+        "Files without the internet mark: {}. Windows will not warn before it opens them.",
+        "İnternet işareti olmayan dosyalar: {}. Windows bunları açmadan önce uyarmaz.",
+    ),
 ];
 
 static DE: &[(&str, &str)] = &[
@@ -791,6 +815,14 @@ static DE: &[(&str, &str)] = &[
     ("Minimize", "Minimieren"),
     ("Maximize", "Maximieren"),
 
+    (
+        "File names with hidden direction marks: {}. Check the real file type before you open them.",
+        "Dateinamen mit versteckten Richtungszeichen: {}. Prüfen Sie vor dem Öffnen den tatsächlichen Dateityp.",
+    ),
+    (
+        "Files without the internet mark: {}. Windows will not warn before it opens them.",
+        "Dateien ohne Internet-Markierung: {}. Windows warnt vor dem Öffnen nicht.",
+    ),
 ];
 
 static FR: &[(&str, &str)] = &[
@@ -935,6 +967,14 @@ static FR: &[(&str, &str)] = &[
     ("Minimize", "Réduire"),
     ("Maximize", "Agrandir"),
 
+    (
+        "File names with hidden direction marks: {}. Check the real file type before you open them.",
+        "Noms de fichiers avec des marques de direction cachées : {}. Vérifiez leur vrai type avant de les ouvrir.",
+    ),
+    (
+        "Files without the internet mark: {}. Windows will not warn before it opens them.",
+        "Fichiers sans la marque Internet : {}. Windows n’avertira pas avant de les ouvrir.",
+    ),
 ];
 
 static PT: &[(&str, &str)] = &[
@@ -1079,6 +1119,14 @@ static PT: &[(&str, &str)] = &[
     ("Minimize", "Minimizar"),
     ("Maximize", "Maximizar"),
 
+    (
+        "File names with hidden direction marks: {}. Check the real file type before you open them.",
+        "Nomes de arquivo com marcas de direção ocultas: {}. Confira o tipo real antes de abri-los.",
+    ),
+    (
+        "Files without the internet mark: {}. Windows will not warn before it opens them.",
+        "Arquivos sem a marca da Internet: {}. O Windows não avisará antes de abri-los.",
+    ),
 ];
 
 static RU: &[(&str, &str)] = &[
@@ -1223,6 +1271,14 @@ static RU: &[(&str, &str)] = &[
     ("Minimize", "Свернуть"),
     ("Maximize", "Развернуть"),
 
+    (
+        "File names with hidden direction marks: {}. Check the real file type before you open them.",
+        "Имена файлов со скрытыми знаками направления: {}. Перед открытием проверьте настоящий тип файла.",
+    ),
+    (
+        "Files without the internet mark: {}. Windows will not warn before it opens them.",
+        "Файлы без метки «из интернета»: {}. Windows не предупредит перед их открытием.",
+    ),
 ];
 
 static ZH_HANT: &[(&str, &str)] = &[
@@ -1367,6 +1423,14 @@ static ZH_HANT: &[(&str, &str)] = &[
     ("Minimize", "最小化"),
     ("Maximize", "最大化"),
 
+    (
+        "File names with hidden direction marks: {}. Check the real file type before you open them.",
+        "檔名含有隱藏的方向控制字元：{} 個。開啟前請確認真正的檔案類型。",
+    ),
+    (
+        "Files without the internet mark: {}. Windows will not warn before it opens them.",
+        "沒有「來自網路」標記的檔案：{} 個。Windows 開啟前不會警告。",
+    ),
 ];
 
 static ZH_HANS: &[(&str, &str)] = &[
@@ -1511,6 +1575,14 @@ static ZH_HANS: &[(&str, &str)] = &[
     ("Minimize", "最小化"),
     ("Maximize", "最大化"),
 
+    (
+        "File names with hidden direction marks: {}. Check the real file type before you open them.",
+        "文件名含有隐藏的方向控制字符：{} 个。打开前请确认真正的文件类型。",
+    ),
+    (
+        "Files without the internet mark: {}. Windows will not warn before it opens them.",
+        "没有“来自网络”标记的文件：{} 个。Windows 打开前不会警告。",
+    ),
 ];
 
 static JA: &[(&str, &str)] = &[
@@ -1655,6 +1727,14 @@ static JA: &[(&str, &str)] = &[
     ("Minimize", "最小化"),
     ("Maximize", "最大化"),
 
+    (
+        "File names with hidden direction marks: {}. Check the real file type before you open them.",
+        "隠れた方向制御文字を含むファイル名：{} 件。開く前に実際のファイルの種類を確認してください。",
+    ),
+    (
+        "Files without the internet mark: {}. Windows will not warn before it opens them.",
+        "「インターネットから取得」の印がないファイル：{} 件。開くときに Windows の警告は出ません。",
+    ),
 ];
 
 static ID: &[(&str, &str)] = &[
@@ -1812,6 +1892,14 @@ static ID: &[(&str, &str)] = &[
     ("Minimize", "Minimalkan"),
     ("Maximize", "Maksimalkan"),
     ("Archive created. The original files were not deleted.", "Arsip dibuat. Berkas asli tidak dihapus."),
+    (
+        "File names with hidden direction marks: {}. Check the real file type before you open them.",
+        "Nama berkas dengan tanda arah tersembunyi: {}. Periksa jenis berkas sebenarnya sebelum membukanya.",
+    ),
+    (
+        "Files without the internet mark: {}. Windows will not warn before it opens them.",
+        "Berkas tanpa tanda internet: {}. Windows tidak akan memperingatkan sebelum membukanya.",
+    ),
 ];
 
 #[cfg(test)]

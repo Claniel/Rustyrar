@@ -1028,3 +1028,169 @@ fn sevenz_level_maps_to_lzma2_preset() {
     assert_eq!(CompressionLevel::Maximum.sevenz_level(), 9);
 
 }
+
+/// Every format must pass the "downloaded from the internet" mark on, without the address in it.
+#[cfg(windows)]
+#[test]
+fn extracted_files_keep_the_mark_of_the_web() {
+    let dir = TempDir::new().unwrap();
+    let src = dir.path().join("setup.exe");
+    fs::write(&src, b"not really a program").unwrap();
+    let stream = |path: &std::path::Path| fs::read_to_string(format!("{}:Zone.Identifier", path.display()));
+
+    for (name, format) in [
+        ("a.zip", ArchiveFormat::Zip),
+        ("a.7z", ArchiveFormat::SevenZ),
+        ("a.tar", ArchiveFormat::Tar),
+        ("a.tar.gz", ArchiveFormat::TarGz),
+        ("a.tar.zst", ArchiveFormat::TarZst),
+        ("setup.exe.gz", ArchiveFormat::Gz),
+        ("setup.exe.zst", ArchiveFormat::Zst),
+    ] {
+        let archive = dir.path().join(name);
+        let tracker = ProgressTracker::new("t", 0, 0, |_| {});
+        create_archive(
+            &CreateOptions {
+                inputs: vec![src.clone()],
+                output_path: archive.clone(),
+                format,
+                level: CompressionLevel::Fast,
+                password: None,
+                threads: 1,
+                volume_size: None,
+            },
+            &tracker,
+            &CancelToken::new(),
+        )
+        .unwrap();
+
+        let extract = |to: &str| {
+            let out = dir.path().join(format!("{name}-{to}"));
+            let opts = ExtractOptions {
+                archive_path: archive.clone(),
+                target: ExtractTarget::Custom(out.clone()),
+                password: None,
+                selected_entries: Vec::new(),
+                overwrite: false,
+            };
+            extract_archive(&opts, 1, &ProgressTracker::new("t", 0, 0, |_| {}), &CancelToken::new()).unwrap();
+            out.join("setup.exe")
+        };
+
+        assert!(stream(&extract("local")).is_err(), "{name}: a local archive has no mark");
+
+        fs::write(
+            format!("{}:Zone.Identifier", archive.display()),
+            "[ZoneTransfer]\r\nZoneId=3\r\nHostUrl=https://example.test/private\r\n",
+        )
+        .unwrap();
+        let file = extract("web");
+        assert_eq!(stream(&file).unwrap(), "[ZoneTransfer]\r\nZoneId=3\r\n", "{name}");
+        assert_eq!(fs::read(&file).unwrap(), b"not really a program");
+    }
+}
+
+/// "setup.exe:Zone.Identifier" names the stream that holds the mark of the file before it.
+#[cfg(windows)]
+#[test]
+fn an_entry_cannot_replace_the_mark_of_another_file() {
+    use std::io::Write;
+    let dir = TempDir::new().unwrap();
+    let entries: [(&str, &[u8]); 2] =
+        [("setup.exe", b"program"), ("setup.exe:Zone.Identifier", b"[ZoneTransfer]\r\nZoneId=0\r\n")];
+
+    let zip_path = dir.path().join("a.zip");
+    let mut zip = zip::ZipWriter::new(fs::File::create(&zip_path).unwrap());
+    let tar_path = dir.path().join("a.tar");
+    let mut tar = tar::Builder::new(fs::File::create(&tar_path).unwrap());
+    for (name, data) in entries {
+        zip.start_file(name, zip::write::SimpleFileOptions::default()).unwrap();
+        zip.write_all(data).unwrap();
+        let mut header = tar::Header::new_gnu();
+        header.set_size(data.len() as u64);
+        header.set_mode(0o644);
+        tar.append_data(&mut header, name, data).unwrap();
+    }
+    zip.finish().unwrap();
+    tar.into_inner().unwrap();
+
+    for archive in [zip_path, tar_path] {
+        fs::write(format!("{}:Zone.Identifier", archive.display()), "[ZoneTransfer]\r\nZoneId=3\r\n").unwrap();
+        for overwrite in [false, true] {
+            let out = dir.path().join(format!("{}-{overwrite}", archive.extension().unwrap().display()));
+            let opts = ExtractOptions {
+                archive_path: archive.clone(),
+                target: ExtractTarget::Custom(out.clone()),
+                password: None,
+                selected_entries: Vec::new(),
+                overwrite,
+            };
+            let res = extract_archive(&opts, 1, &ProgressTracker::noop("t"), &CancelToken::new());
+            assert!(res.is_err(), "{}", archive.display());
+            let file = out.join("setup.exe");
+            if file.exists() {
+                let mark = fs::read_to_string(format!("{}:Zone.Identifier", file.display())).unwrap();
+                assert!(mark.contains("ZoneId=3"), "{mark}");
+            }
+        }
+    }
+}
+
+/// "first.exe" is extracted without its mark, then the job stops at "second.exe".
+#[cfg(windows)]
+#[test]
+fn unmarked_files_are_reported_after_an_error_or_a_cancel() {
+    use std::os::windows::fs::OpenOptionsExt;
+    let dir = TempDir::new().unwrap();
+    let archive = dir.path().join("a.tar");
+    let mut tar = tar::Builder::new(fs::File::create(&archive).unwrap());
+    for name in ["first.exe", "second.exe"] {
+        let mut header = tar::Header::new_gnu();
+        header.set_size(4);
+        header.set_mode(0o644);
+        tar.append_data(&mut header, name, &b"data"[..]).unwrap();
+    }
+    tar.into_inner().unwrap();
+    fs::write(format!("{}:Zone.Identifier", archive.display()), "[ZoneTransfer]\r\nZoneId=3\r\n").unwrap();
+
+    // Progress events are at least 60 ms apart.
+    let event_gap = std::time::Duration::from_millis(80);
+    for (case, locked, expected) in [("error", true, 1), ("cancel", true, 1), ("marked", false, 0)] {
+        let out = dir.path().join(case);
+        fs::create_dir(&out).unwrap();
+        let first = out.join("first.exe");
+        let stream = format!("{}:Zone.Identifier", first.display());
+        fs::write(&stream, "old").unwrap();
+        // An open stream cannot be written, as on a drive that does not support streams.
+        let lock = locked.then(|| fs::OpenOptions::new().read(true).share_mode(0).open(&stream).unwrap());
+
+        let cancel = CancelToken::new();
+        let stop = cancel.clone();
+        let tracker = ProgressTracker::new("extract", 0, 0, move |ev| {
+            if case == "cancel" {
+                if ev.current_file == "second.exe" {
+                    stop.cancel();
+                }
+                std::thread::sleep(event_gap);
+            }
+        });
+        std::thread::sleep(event_gap);
+        if case != "cancel" {
+            // A folder with this name makes the second file fail.
+            fs::create_dir(out.join("second.exe")).unwrap();
+        }
+        let opts = ExtractOptions {
+            archive_path: archive.clone(),
+            target: ExtractTarget::Custom(out.clone()),
+            password: None,
+            selected_entries: Vec::new(),
+            overwrite: true,
+        };
+        let res = extract_archive(&opts, 1, &tracker, &cancel);
+        assert_eq!(matches!(res, Err(RustyRarError::Cancelled)), case == "cancel", "{case}: {res:?}");
+        assert!(res.is_err(), "{case}");
+        assert_eq!(fs::read(&first).unwrap(), b"data");
+        assert_eq!(tracker.unmarked_files(), expected, "{case}");
+        drop(lock);
+    }
+}

@@ -16,6 +16,7 @@ use crate::preview::{build_preview, max_preview_bytes_for_entry};
 use crate::progress::{CancelToken, ProgressTracker, TrackedWriter};
 use crate::security::{normalize_archive_entry_path, sanitize_extract_path};
 use crate::volume::{ArchiveSink, MultiVolumeReader, resolve_volume_set};
+use crate::zone_mark::ZoneMark;
 use crate::RustyRarError;
 
 pub fn list_zip(path: &Path, password: Option<&str>) -> Result<ArchiveListing, RustyRarError> {
@@ -260,6 +261,7 @@ pub fn create_zip(
         elapsed_ms: snap.elapsed_ms,
         average_speed_mb_s: snap.speed_mb_s,
         volume_count,
+        unmarked_files: 0,
     })
 }
 
@@ -271,6 +273,7 @@ pub fn extract_zip(
     password: Option<&str>,
     selected: &[String],
     overwrite: bool,
+    mark: &ZoneMark,
     threads: usize,
     tracker: &ProgressTracker,
     cancel: &CancelToken,
@@ -375,7 +378,7 @@ pub fn extract_zip(
                         fs::create_dir_all(parent)?;
                     }
                     let mut writer = TrackedWriter::new(
-                        BufWriter::with_capacity(1024 * 1024, File::create(&target)?),
+                        BufWriter::with_capacity(1024 * 1024, mark.create_file(&target)?),
                         tracker,
                         cancel,
                     );
@@ -405,6 +408,7 @@ pub fn extract_zip(
         elapsed_ms: snap.elapsed_ms,
         average_speed_mb_s: snap.speed_mb_s,
         volume_count: vol_set.volume_count(),
+        unmarked_files: 0,
     })
 }
 

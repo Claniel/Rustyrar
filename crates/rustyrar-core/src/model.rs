@@ -207,6 +207,9 @@ pub struct OperationSummary {
     pub average_speed_mb_s: f64,
     #[serde(default = "default_volume_count")]
     pub volume_count: usize,
+    /// Extracted files that could not get the Mark of the Web of the archive.
+    #[serde(default)]
+    pub unmarked_files: u64,
 }
 
 /// Result of archive integrity testing.

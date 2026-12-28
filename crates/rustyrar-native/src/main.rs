@@ -462,7 +462,8 @@ const SOURCE_KEPT: &str = "Archive created. The original files were not deleted.
 const DELETE_FAILED: &str = "Archive created, but the source was not deleted";
 
 enum OpResult {
-    Extract(Result<OperationSummary, String>),
+    /// The number counts the files without the Mark of the Web, also after an error.
+    Extract(Result<OperationSummary, String>, u64),
     Create(Result<OperationSummary, String>),
     Test(Result<TestSummary, String>),
     #[cfg(windows)]
@@ -487,6 +488,8 @@ struct SharedState {
     result: Option<OpResult>,
     done: bool,
     had_error: bool,
+    /// The status has a warning, so a quick window shows all of it and does not close by itself.
+    has_warning: bool,
 }
 
 /// What to run again once the user has typed the password.
@@ -607,6 +610,8 @@ struct RustyRarApp {
 
     // Open archive state
     listing: Option<ArchiveListing>,
+    /// Entries whose names have hidden direction marks, so they can show a false file type.
+    disguised_names: usize,
     current_dir: String,
     archive_password: String,
     last_op: Option<PasswordRetry>,
@@ -711,6 +716,7 @@ impl RustyRarApp {
             mode: mode.clone(),
             logo_tex,
             listing: None,
+            disguised_names: 0,
             current_dir: String::new(),
             archive_password: String::new(),
             last_op: None,
@@ -767,6 +773,7 @@ impl RustyRarApp {
                 result: None,
                 done: false,
                 had_error: false,
+                has_warning: false,
             })),
             quick_close_at: None,
             drag_out_active: false,
@@ -965,6 +972,11 @@ impl RustyRarApp {
             "Opened {} ({} files)",
             &[&name, &listing.entry_count.to_string()],
         ));
+        self.disguised_names = listing
+            .entries
+            .iter()
+            .filter(|e| rustyrar_core::has_hidden_direction(&e.path))
+            .count();
         self.listing = Some(listing);
         self.current_dir.clear();
         // A filter typed for an earlier archive must not flatten the new one.
@@ -1300,7 +1312,12 @@ impl RustyRarApp {
             if res.is_ok() {
                 s.progress_pct = 100.0;
             }
+            let unmarked = tracker.unmarked_files();
+            let warning = unmarked_warning(lang, unmarked);
+            s.has_warning = warning.is_some();
             s.status = match &res {
+                Ok(_) if warning.is_some() => warning.unwrap_or_default(),
+                Err(err) => add_warning(err.clone(), warning),
                 Ok(sum) => i18n::trf(
                     lang,
                     "Extracted {} files ({}) in {}s",
@@ -1310,9 +1327,8 @@ impl RustyRarApp {
                         &format!("{:.2}", sum.elapsed_ms as f64 / 1000.0),
                     ],
                 ),
-                Err(err) => err.clone(),
             };
-            s.result = Some(OpResult::Extract(res));
+            s.result = Some(OpResult::Extract(res, unmarked));
         });
     }
 
@@ -1614,6 +1630,7 @@ impl RustyRarApp {
             elapsed_ms,
             average_speed_mb_s: (bytes as f64 / (1024.0 * 1024.0)) / secs,
             volume_count,
+            unmarked_files: 0,
         })
     }
 
@@ -1804,20 +1821,26 @@ impl RustyRarApp {
         };
         if let Some(res) = taken {
             match res {
-                OpResult::Extract(Err(_)) | OpResult::Create(Err(_)) | OpResult::Test(Err(_))
+                OpResult::Extract(Err(_), _) | OpResult::Create(Err(_)) | OpResult::Test(Err(_))
                     if self.cancel.is_cancelled() =>
                 {
                     // A cancel can arrive when the archive is already complete.
                     let kept = i18n::tr(self.language, SOURCE_KEPT);
+                    let mut warning = None;
                     let msg = match res {
                         OpResult::Create(Err(e)) if e == kept || e.starts_with(DELETE_FAILED) => e,
+                        OpResult::Extract(_, unmarked) => {
+                            warning = unmarked_warning(self.language, unmarked);
+                            add_warning(i18n::tr(self.language, "Operation cancelled").to_owned(), warning.clone())
+                        }
                         _ => i18n::tr(self.language, "Operation cancelled").to_owned(),
                     };
                     self.shared.lock().unwrap().status = msg.clone();
+                    // A toast is green, so a warning goes to the error line.
+                    self.last_error = warning.is_some().then(|| msg.clone());
                     self.toast = Some(msg);
-                    self.last_error = None;
                 }
-                OpResult::Extract(Ok(sum)) => {
+                OpResult::Extract(Ok(sum), unmarked) => {
                     self.toast = Some(i18n::trf(
                         self.language,
                         "Extracted {} files ({}) in {}s",
@@ -1827,9 +1850,18 @@ impl RustyRarApp {
                             &format!("{:.2}", sum.elapsed_ms as f64 / 1000.0),
                         ],
                     ));
-                    self.last_error = None;
+                    self.last_error = unmarked_warning(self.language, unmarked);
                 }
-                OpResult::Extract(Err(e)) | OpResult::Test(Err(e)) => {
+                OpResult::Extract(Err(e), unmarked) => {
+                    let retry = self.last_op.take();
+                    self.handle_op_error(e, retry);
+                    let warning = unmarked_warning(self.language, unmarked);
+                    self.last_error = match self.last_error.take() {
+                        Some(e) => Some(add_warning(e, warning)),
+                        None => warning,
+                    };
+                }
+                OpResult::Test(Err(e)) => {
                     let retry = self.last_op.take();
                     self.handle_op_error(e, retry);
                 }
@@ -1948,13 +1980,14 @@ impl RustyRarApp {
 
     /// Progress window opened from the Explorer menu.
     fn draw_quick_mode(&mut self, ctx: &egui::Context) {
-        let (busy, status, done, had_error, pct, cur_file, stats) = {
+        let (busy, status, done, had_error, has_warning, pct, cur_file, stats) = {
             let s = self.shared.lock().unwrap();
             (
                 s.busy,
                 s.status.clone(),
                 s.done,
                 s.had_error,
+                s.has_warning,
                 s.progress_pct,
                 s.current_file.clone(),
                 QuickStats {
@@ -1971,10 +2004,10 @@ impl RustyRarApp {
         let failed = had_error && !asking && (!cancelled || status.starts_with(DELETE_FAILED));
         let paused = busy && self.cancel.is_paused();
 
-        // Close by itself after a success. On an error or a cancel the window stays open,
+        // Close by itself after a success. On an error, a warning or a cancel the window stays open,
         // so the message can be read.
         let mut closes_in: Option<u64> = None;
-        if done && !had_error {
+        if done && !had_error && !has_warning {
             let started = *self
                 .quick_close_at
                 .get_or_insert_with(std::time::Instant::now);
@@ -2124,7 +2157,7 @@ impl RustyRarApp {
                     if Self::password_fields(ui, &p, lang, prompt) {
                         answer = Some(true);
                     }
-                } else if failed {
+                } else if failed || has_warning {
                     Frame::none()
                         .fill(p.error_fill)
                         .rounding(Rounding::same(7.0))
@@ -2403,7 +2436,7 @@ impl RustyRarApp {
                     path.push('/');
                 }
                 path.push_str(part);
-                crumbs.push((part.to_owned(), path.clone()));
+                crumbs.push((rustyrar_core::visible_name(part).into_owned(), path.clone()));
             }
             let last = crumbs.len() - 1;
             for (i, (label, target)) in crumbs.into_iter().enumerate() {
@@ -2442,6 +2475,16 @@ impl RustyRarApp {
         let lang = self.language;
         ui.spacing_mut().item_spacing.y = 0.0;
         self.draw_breadcrumbs(ui, p, l);
+        if self.disguised_names > 0 {
+            let key = "File names with hidden direction marks: {}. Check the real file type before you open them.";
+            let text = i18n::trf(lang, key, &[&self.disguised_names.to_string()]);
+            let (row, resp) = ui.allocate_exact_size(vec2(ui.available_width(), 28.0), Sense::hover());
+            let mut cell = row.shrink2(vec2(12.0, 0.0));
+            mica::icon(ui.painter(), cell.left_center() + vec2(8.0, 0.0), 16.0, Icon::Warn, p.error);
+            cell.min.x += 26.0;
+            mica::text_in(ui, cell, &text, FontId::proportional(13.0), p.error, Align2::LEFT_CENTER);
+            resp.on_hover_text(text);
+        }
 
         let filter_lower = self.filter.trim().to_lowercase();
         let show_up = filter_lower.is_empty() && !self.current_dir.is_empty();
@@ -2518,7 +2561,8 @@ impl RustyRarApp {
                     let (rect, resp) = ui.allocate_exact_size(vec2(ui.available_width(), ROW), Sense::click());
                     let row = line.checked_sub(first).map(|idx| (idx, &rows[idx]));
                     let is_sel = row.is_some_and(|(_, r)| self.selected.contains(&r.full_path));
-                    let name = row.map_or("..", |(_, r)| r.display_name.as_str());
+                    let name = row.map_or("..".into(), |(_, r)| rustyrar_core::visible_name(&r.display_name));
+                    let name = name.as_ref();
                     resp.widget_info(|| {
                         egui::WidgetInfo::selected(egui::WidgetType::SelectableLabel, true, is_sel, name)
                     });
@@ -4042,11 +4086,29 @@ fn move_row_selection(
     }
 }
 
+/// What to tell the user when the target drive could not store the Mark of the Web.
+fn unmarked_warning(lang: Language, unmarked: u64) -> Option<String> {
+    let key = "Files without the internet mark: {}. Windows will not warn before it opens them.";
+    (unmarked > 0).then(|| i18n::trf(lang, key, &[&unmarked.to_string()]))
+}
+
+/// Files that were extracted before an error or a cancel can remain, so both texts are needed.
+fn add_warning(message: String, warning: Option<String>) -> String {
+    match warning {
+        Some(warning) => format!("{message}. {warning}"),
+        None => message,
+    }
+}
+
 fn build_dir_view(entries: &[ArchiveEntry], current_dir: &str, filter_lower: &str) -> Vec<DisplayRow> {
     if !filter_lower.is_empty() {
         let mut out: Vec<DisplayRow> = entries
             .iter()
-            .filter(|e| e.path.to_lowercase().contains(filter_lower))
+            .filter(|e| {
+                // The list shows hidden marks as "[U+202E]", so that text must be found as well.
+                e.path.to_lowercase().contains(filter_lower)
+                    || rustyrar_core::visible_name(&e.path).to_lowercase().contains(filter_lower)
+            })
             .map(|e| {
                 let norm = normalize_archive_path(&e.path);
                 DisplayRow {
@@ -4283,6 +4345,23 @@ mod dir_view_tests {
         let rows = build_dir_view(&entries, "TryLook.app", "icon");
         assert_eq!(rows.len(), 1);
         assert_eq!(rows[0].display_name, "TryLook.app/Contents/Resources/icon.icns");
+    }
+
+    #[test]
+    fn filter_finds_disguised_names_as_they_are_shown() {
+        let entries = vec![mk("invoice\u{202E}fdp.exe", false, 1), mk("README.md", false, 1)];
+        for filter in ["[u+202e]", "invoice[u+202e]fdp.exe", "\u{202E}fdp"] {
+            let rows = build_dir_view(&entries, "", filter);
+            assert_eq!(rows.len(), 1, "{filter}");
+            assert_eq!(rows[0].full_path, "invoice\u{202E}fdp.exe");
+        }
+    }
+
+    #[test]
+    fn an_error_keeps_the_warning_about_unmarked_files() {
+        let text = |unmarked| add_warning("disk full".to_owned(), unmarked_warning(Language::En, unmarked));
+        assert_eq!(text(0), "disk full");
+        assert!(text(2).starts_with("disk full. Files without the internet mark: 2."));
     }
 
     #[test]
