@@ -278,6 +278,125 @@ fn blocks_zip_slip_malicious_archive() {
     assert!(!tmp.path().join("escaped.txt").exists());
 }
 
+/// Write a ZIP whose names are the given raw bytes, without the UTF-8 flag, as old Windows tools do.
+/// The names must have different lengths.
+fn write_legacy_zip(path: &std::path::Path, names: &[Vec<u8>], password: Option<&str>) {
+    let mut options = zip::write::SimpleFileOptions::default();
+    if let Some(pw) = password {
+        options = options.with_aes_encryption(zip::AesMode::Aes256, pw);
+    }
+    let placeholder = |name: &[u8]| "#".repeat(name.len());
+    let mut zw = zip::ZipWriter::new(std::io::Cursor::new(Vec::new()));
+    for name in names {
+        zw.start_file(placeholder(name), options).unwrap();
+        zw.write_all(format!("content of {}", name.len()).as_bytes())
+            .unwrap();
+    }
+    let mut bytes = zw.finish().unwrap().into_inner();
+
+    // Put the raw names over the placeholders in the local and central headers.
+    let mut by_length: Vec<&Vec<u8>> = names.iter().collect();
+    by_length.sort_by_key(|name| std::cmp::Reverse(name.len()));
+    for name in by_length {
+        let mark = placeholder(name).into_bytes();
+        let mut replaced = 0;
+        while let Some(at) = bytes.windows(mark.len()).position(|w| w == mark) {
+            bytes[at..at + mark.len()].copy_from_slice(name);
+            replaced += 1;
+        }
+        assert_eq!(replaced, 2);
+    }
+    fs::write(path, bytes).unwrap();
+}
+
+fn big5(name: &str) -> Vec<u8> {
+    encoding_rs::BIG5.encode(name).0.into_owned()
+}
+
+#[test]
+fn legacy_encoded_zip_names_are_readable_everywhere() {
+    // The last byte of "功" in Big5 is a backslash, which must not be taken for a separator.
+    let names = [
+        "公文/會議紀錄.txt",
+        "使用說明.txt",
+        "成功",
+        "許功蓋的報價單.txt",
+    ];
+    let raw = names.map(big5);
+
+    for password in [None, Some("secret")] {
+        let tmp = TempDir::new().unwrap();
+        let archive = tmp.path().join("legacy.zip");
+        write_legacy_zip(&archive, &raw, password);
+
+        // Encrypted entries take another path when the password is not known yet.
+        for list_password in [None, password] {
+            let listing = list_archive(&archive, list_password).unwrap();
+            for name in names {
+                let entry = listing.entries.iter().find(|e| e.path == name);
+                assert!(entry.is_some_and(|e| !e.is_dir), "{name} in {listing:?}");
+            }
+        }
+
+        let cancel = CancelToken::new();
+        let tested =
+            test_archive(&archive, password, &ProgressTracker::noop("test"), &cancel).unwrap();
+        assert_eq!(tested.files_tested, names.len() as u64);
+
+        let preview = preview_entry(&archive, names[0], password).unwrap();
+        assert!(matches!(preview, PreviewContent::Text { .. }));
+
+        let extract = |dest: &str, selected: Vec<String>| {
+            let dest = tmp.path().join(dest);
+            extract_archive(
+                &ExtractOptions {
+                    archive_path: archive.clone(),
+                    target: ExtractTarget::Custom(dest.clone()),
+                    password: password.map(str::to_owned),
+                    selected_entries: selected,
+                    overwrite: true,
+                },
+                2,
+                &ProgressTracker::noop("extract"),
+                &cancel,
+            )
+            .unwrap();
+            dest
+        };
+        let all = extract("all", vec![]);
+        for (name, raw) in names.iter().zip(&raw) {
+            let content = fs::read_to_string(all.join(name)).unwrap();
+            assert_eq!(content, format!("content of {}", raw.len()), "{name}");
+        }
+        let one = extract("one", vec![names[1].to_owned()]);
+        assert!(one.join(names[1]).exists());
+        assert!(!one.join(names[2]).exists());
+    }
+}
+
+#[test]
+fn blocks_zip_slip_in_legacy_encoded_names() {
+    let tmp = TempDir::new().unwrap();
+    let archive = tmp.path().join("evil.zip");
+    write_legacy_zip(&archive, &[big5("..\\逃出去的會議紀錄.txt")], None);
+
+    let res = extract_archive(
+        &ExtractOptions {
+            archive_path: archive,
+            target: ExtractTarget::Custom(tmp.path().join("sandbox")),
+            password: None,
+            selected_entries: vec![],
+            overwrite: true,
+        },
+        2,
+        &ProgressTracker::noop("extract"),
+        &CancelToken::new(),
+    );
+
+    assert!(matches!(res, Err(RustyRarError::UnsafePath { .. })));
+    assert!(!tmp.path().join("逃出去的會議紀錄.txt").exists());
+}
+
 #[test]
 fn cooperative_cancel_aborts_cleanly() {
     let tmp = TempDir::new().unwrap();
