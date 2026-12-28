@@ -77,14 +77,14 @@ fn detect_legacy_encoding(
     };
 
     let high_bytes: usize = names.iter().flatten().filter(|b| !b.is_ascii()).count();
-    if high_bytes < ENOUGH_HIGH_BYTES
-        && let Some(enc) = system
-        && has_dense_high_bytes(names, 2)
-        && fits(enc)
-    {
-        return Some(enc);
+    let system = system.filter(|enc| has_dense_high_bytes(names, 2) && fits(enc));
+    if high_bytes < ENOUGH_HIGH_BYTES && system.is_some() {
+        return system;
     }
-    if !has_dense_high_bytes(names, 1) {
+    // The strict check would refuse katakana, whose second bytes are ASCII. With enough text the
+    // detector tells such names from accented letters by itself.
+    let reach = if high_bytes < ENOUGH_HIGH_BYTES { 1 } else { 2 };
+    if !has_dense_high_bytes(names, reach) {
         return None;
     }
 
@@ -98,7 +98,11 @@ fn detect_legacy_encoding(
 
     // Only encodings that were a Windows code page and that the detector can tell from CP437.
     // For Western names it answers windows-1252, which ZIP tools did not use.
-    ([BIG5, GBK, SHIFT_JIS, EUC_KR, IBM866].contains(&guess) && fits(guess)).then_some(guess)
+    if [BIG5, GBK, SHIFT_JIS, EUC_KR, IBM866].contains(&guess) && fits(guess) {
+        return Some(guess);
+    }
+    // Every byte is valid in CP866, so fitting it proves nothing.
+    system.filter(|enc| *enc != IBM866)
 }
 
 /// From this many non-ASCII bytes on, the names alone are enough to recognise the encoding.
@@ -207,6 +211,19 @@ mod tests {
             detect(SHIFT_JIS, &["予算.txt"], Some(SHIFT_JIS)),
             Some(SHIFT_JIS)
         );
+    }
+
+    #[test]
+    fn long_names_with_ascii_second_bytes_are_recognised() {
+        // The second byte of every character is ASCII, so no two high bytes are neighbours.
+        for count in [11, 12, 30] {
+            let name = "許".repeat(count) + ".txt";
+            assert_eq!(detect(BIG5, &[&name], Some(BIG5)), Some(BIG5), "{count}");
+        }
+        for system in [None, Some(SHIFT_JIS), Some(BIG5)] {
+            let names = ["インストールマニュアル.pdf"];
+            assert_eq!(detect(SHIFT_JIS, &names, system), Some(SHIFT_JIS));
+        }
     }
 
     #[test]
