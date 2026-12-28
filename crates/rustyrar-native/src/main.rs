@@ -1464,6 +1464,15 @@ impl RustyRarApp {
             ctx.request_repaint();
             return;
         }
+        // Use the physical key state: egui reports the button as released once
+        // the pointer leaves the window, which would cancel every drag.
+        #[cfg(windows)]
+        let holding = unsafe {
+            (windows_sys::Win32::UI::Input::KeyboardAndMouse::GetAsyncKeyState(0x01) as u16
+                & 0x8000)
+                != 0
+        };
+        #[cfg(not(windows))]
         let holding = ctx.input(|i| i.pointer.primary_down());
         let inside = ctx.input(|i| i.pointer.interact_pos().is_some());
         let from_mouse = self.drag_out_from_mouse;
