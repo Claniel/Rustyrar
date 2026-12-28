@@ -387,6 +387,7 @@ pub fn extract_rar(
         elapsed_ms: snap.elapsed_ms,
         average_speed_mb_s: snap.speed_mb_s,
         volume_count: vol_set.volume_count(),
+        unmarked_files: 0,
     })
 }
 

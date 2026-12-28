@@ -487,6 +487,8 @@ struct SharedState {
     result: Option<OpResult>,
     done: bool,
     had_error: bool,
+    /// The success message has a warning, so a quick window must not close by itself.
+    has_warning: bool,
 }
 
 /// What to run again once the user has typed the password.
@@ -770,6 +772,7 @@ impl RustyRarApp {
                 result: None,
                 done: false,
                 had_error: false,
+                has_warning: false,
             })),
             quick_close_at: None,
             drag_out_active: false,
@@ -1308,7 +1311,10 @@ impl RustyRarApp {
             if res.is_ok() {
                 s.progress_pct = 100.0;
             }
+            let warning = res.as_ref().ok().and_then(|sum| unmarked_warning(lang, sum));
+            s.has_warning = warning.is_some();
             s.status = match &res {
+                Ok(_) if warning.is_some() => warning.unwrap_or_default(),
                 Ok(sum) => i18n::trf(
                     lang,
                     "Extracted {} files ({}) in {}s",
@@ -1622,6 +1628,7 @@ impl RustyRarApp {
             elapsed_ms,
             average_speed_mb_s: (bytes as f64 / (1024.0 * 1024.0)) / secs,
             volume_count,
+            unmarked_files: 0,
         })
     }
 
@@ -1835,7 +1842,7 @@ impl RustyRarApp {
                             &format!("{:.2}", sum.elapsed_ms as f64 / 1000.0),
                         ],
                     ));
-                    self.last_error = None;
+                    self.last_error = unmarked_warning(self.language, &sum);
                 }
                 OpResult::Extract(Err(e)) | OpResult::Test(Err(e)) => {
                     let retry = self.last_op.take();
@@ -1956,13 +1963,14 @@ impl RustyRarApp {
 
     /// Progress window opened from the Explorer menu.
     fn draw_quick_mode(&mut self, ctx: &egui::Context) {
-        let (busy, status, done, had_error, pct, cur_file, stats) = {
+        let (busy, status, done, had_error, has_warning, pct, cur_file, stats) = {
             let s = self.shared.lock().unwrap();
             (
                 s.busy,
                 s.status.clone(),
                 s.done,
                 s.had_error,
+                s.has_warning,
                 s.progress_pct,
                 s.current_file.clone(),
                 QuickStats {
@@ -1979,10 +1987,10 @@ impl RustyRarApp {
         let failed = had_error && !asking && (!cancelled || status.starts_with(DELETE_FAILED));
         let paused = busy && self.cancel.is_paused();
 
-        // Close by itself after a success. On an error or a cancel the window stays open,
+        // Close by itself after a success. On an error, a warning or a cancel the window stays open,
         // so the message can be read.
         let mut closes_in: Option<u64> = None;
-        if done && !had_error {
+        if done && !had_error && !has_warning {
             let started = *self
                 .quick_close_at
                 .get_or_insert_with(std::time::Instant::now);
@@ -4061,11 +4069,21 @@ fn move_row_selection(
     }
 }
 
+/// What to tell the user when the target drive could not store the Mark of the Web.
+fn unmarked_warning(lang: Language, sum: &OperationSummary) -> Option<String> {
+    let key = "Files without the internet mark: {}. Windows will not warn before it opens them.";
+    (sum.unmarked_files > 0).then(|| i18n::trf(lang, key, &[&sum.unmarked_files.to_string()]))
+}
+
 fn build_dir_view(entries: &[ArchiveEntry], current_dir: &str, filter_lower: &str) -> Vec<DisplayRow> {
     if !filter_lower.is_empty() {
         let mut out: Vec<DisplayRow> = entries
             .iter()
-            .filter(|e| e.path.to_lowercase().contains(filter_lower))
+            .filter(|e| {
+                // The list shows hidden marks as "[U+202E]", so that text must be found as well.
+                e.path.to_lowercase().contains(filter_lower)
+                    || rustyrar_core::visible_name(&e.path).to_lowercase().contains(filter_lower)
+            })
             .map(|e| {
                 let norm = normalize_archive_path(&e.path);
                 DisplayRow {
@@ -4302,6 +4320,16 @@ mod dir_view_tests {
         let rows = build_dir_view(&entries, "TryLook.app", "icon");
         assert_eq!(rows.len(), 1);
         assert_eq!(rows[0].display_name, "TryLook.app/Contents/Resources/icon.icns");
+    }
+
+    #[test]
+    fn filter_finds_disguised_names_as_they_are_shown() {
+        let entries = vec![mk("invoice\u{202E}fdp.exe", false, 1), mk("README.md", false, 1)];
+        for filter in ["[u+202e]", "invoice[u+202e]fdp.exe", "\u{202E}fdp"] {
+            let rows = build_dir_view(&entries, "", filter);
+            assert_eq!(rows.len(), 1, "{filter}");
+            assert_eq!(rows[0].full_path, "invoice\u{202E}fdp.exe");
+        }
     }
 
     #[test]

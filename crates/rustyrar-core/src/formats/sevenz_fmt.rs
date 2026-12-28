@@ -122,6 +122,7 @@ pub fn create_7z(
         elapsed_ms: snap.elapsed_ms,
         average_speed_mb_s: snap.speed_mb_s,
         volume_count,
+        unmarked_files: 0,
     })
 }
 
@@ -228,6 +229,7 @@ pub fn extract_7z(
         elapsed_ms: snap.elapsed_ms,
         average_speed_mb_s: snap.speed_mb_s,
         volume_count: vol_set.volume_count(),
+        unmarked_files: 0,
     })
 }
 

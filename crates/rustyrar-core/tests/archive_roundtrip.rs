@@ -970,3 +970,49 @@ fn extracted_files_keep_the_mark_of_the_web() {
         assert_eq!(fs::read(&file).unwrap(), b"not really a program");
     }
 }
+
+/// "setup.exe:Zone.Identifier" names the stream that holds the mark of the file before it.
+#[cfg(windows)]
+#[test]
+fn an_entry_cannot_replace_the_mark_of_another_file() {
+    use std::io::Write;
+    let dir = TempDir::new().unwrap();
+    let entries: [(&str, &[u8]); 2] =
+        [("setup.exe", b"program"), ("setup.exe:Zone.Identifier", b"[ZoneTransfer]\r\nZoneId=0\r\n")];
+
+    let zip_path = dir.path().join("a.zip");
+    let mut zip = zip::ZipWriter::new(fs::File::create(&zip_path).unwrap());
+    let tar_path = dir.path().join("a.tar");
+    let mut tar = tar::Builder::new(fs::File::create(&tar_path).unwrap());
+    for (name, data) in entries {
+        zip.start_file(name, zip::write::SimpleFileOptions::default()).unwrap();
+        zip.write_all(data).unwrap();
+        let mut header = tar::Header::new_gnu();
+        header.set_size(data.len() as u64);
+        header.set_mode(0o644);
+        tar.append_data(&mut header, name, data).unwrap();
+    }
+    zip.finish().unwrap();
+    tar.into_inner().unwrap();
+
+    for archive in [zip_path, tar_path] {
+        fs::write(format!("{}:Zone.Identifier", archive.display()), "[ZoneTransfer]\r\nZoneId=3\r\n").unwrap();
+        for overwrite in [false, true] {
+            let out = dir.path().join(format!("{}-{overwrite}", archive.extension().unwrap().display()));
+            let opts = ExtractOptions {
+                archive_path: archive.clone(),
+                target: ExtractTarget::Custom(out.clone()),
+                password: None,
+                selected_entries: Vec::new(),
+                overwrite,
+            };
+            let res = extract_archive(&opts, 1, &ProgressTracker::noop("t"), &CancelToken::new());
+            assert!(res.is_err(), "{}", archive.display());
+            let file = out.join("setup.exe");
+            if file.exists() {
+                let mark = fs::read_to_string(format!("{}:Zone.Identifier", file.display())).unwrap();
+                assert!(mark.contains("ZoneId=3"), "{mark}");
+            }
+        }
+    }
+}

@@ -7,11 +7,13 @@
 use std::fs::File;
 use std::io;
 use std::path::{Path, PathBuf};
+use std::sync::atomic::{AtomicU64, Ordering};
 
 /// The mark to put on every extracted file. Empty when the archive has none.
-#[derive(Debug, Clone, Default)]
+#[derive(Debug, Default)]
 pub struct ZoneMark {
     zone: Option<u8>,
+    missed: AtomicU64,
 }
 
 impl ZoneMark {
@@ -19,6 +21,7 @@ impl ZoneMark {
     pub fn of_archive(volumes: &[PathBuf]) -> Self {
         Self {
             zone: volumes.iter().filter_map(|path| read_zone(path)).max(),
+            missed: AtomicU64::new(0),
         }
     }
 
@@ -26,12 +29,21 @@ impl ZoneMark {
     /// leaves no unmarked file behind.
     pub fn create_file(&self, path: &Path) -> io::Result<File> {
         let file = File::create(path)?;
-        if let Some(zone) = self.zone {
-            // FAT and some network drives have no alternate data streams. The file is still
-            // extracted there, as Windows Explorer does.
-            let _ = write_zone(path, zone);
-        }
+        self.apply(path);
         Ok(file)
+    }
+
+    /// Puts the mark on an existing file. FAT and some network drives cannot store it. That is no
+    /// reason to refuse the file, but the user must know, so these files are counted.
+    fn apply(&self, path: &Path) {
+        if self.zone.is_some_and(|zone| write_zone(path, zone).is_err()) {
+            self.missed.fetch_add(1, Ordering::Relaxed);
+        }
+    }
+
+    /// Number of files that should have the mark but could not get it.
+    pub fn missed(&self) -> u64 {
+        self.missed.load(Ordering::Relaxed)
     }
 }
 
@@ -90,6 +102,18 @@ fn write_zone(_path: &Path, _zone: u8) -> io::Result<()> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[cfg(windows)]
+    #[test]
+    fn files_that_cannot_store_the_mark_are_counted() {
+        let dir = tempfile::TempDir::new().unwrap();
+        let mark = ZoneMark { zone: Some(3), ..Default::default() };
+        mark.create_file(&dir.path().join("a.txt")).unwrap();
+        assert_eq!(mark.missed(), 0);
+        // A stream cannot be written below a folder that does not exist.
+        mark.apply(&dir.path().join("missing").join("a.txt"));
+        assert_eq!(mark.missed(), 1);
+    }
 
     #[test]
     fn only_untrusted_zones_are_passed_on() {

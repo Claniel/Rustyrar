@@ -133,7 +133,9 @@ pub fn extract_archive(
             cancel,
         ),
     };
-    cancelled_or(result, cancel)
+    let mut summary = cancelled_or(result, cancel)?;
+    summary.unmarked_files = mark.missed();
+    Ok(summary)
 }
 
 /// Create an archive (`.zip`, `.7z`, `.tar`, `.tar.gz`, `.tar.zst`, `.gz`, `.zst`) with optional

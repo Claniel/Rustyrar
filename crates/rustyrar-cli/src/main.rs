@@ -286,6 +286,12 @@ fn run(cli: Cli, cancel: &CancelToken) -> Result<(), Box<dyn std::error::Error>>
                 summary.elapsed_ms,
                 summary.average_speed_mb_s
             );
+            if summary.unmarked_files > 0 {
+                eprintln!(
+                    "warning: files without the internet mark: {}. Windows will not warn before it opens them.",
+                    summary.unmarked_files
+                );
+            }
         }
         Commands::Test { archive, password } => {
             let tracker = make_cli_tracker("test");
