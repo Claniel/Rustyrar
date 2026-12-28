@@ -514,7 +514,8 @@ pub fn copy_files(paths: &[PathBuf]) -> Result<(), String> {
 }
 
 /// Starts a shell drag of the files. Call this on the UI thread.
-pub fn do_drag(paths: &[PathBuf]) -> Result<(), String> {
+/// Returns `true` when the files were dropped on a target.
+pub fn do_drag(paths: &[PathBuf]) -> Result<bool, String> {
     let bytes = make_hdrop(paths)?;
     let _apartment = OleApartment::initialize()?;
 
@@ -547,7 +548,8 @@ pub fn do_drag(paths: &[PathBuf]) -> Result<(), String> {
         if result < 0 {
             Err(format!("DoDragDrop failed: 0x{:08x}", result as u32))
         } else {
-            Ok(())
+            // DRAGDROP_S_DROP means a target took the files.
+            Ok(result == DRAGDROP_S_DROP)
         }
     }
 }

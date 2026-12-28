@@ -1471,11 +1471,12 @@ impl RustyRarApp {
         let result = if holding {
             drag_out::do_drag(&files)
         } else {
-            drag_out::copy_files(&files)
+            drag_out::copy_files(&files).map(|_| false)
         };
         match result {
-            Ok(()) if holding => self.toast = Some(i18n::tr(self.language, "Drag finished").to_owned()),
-            Ok(()) => {
+            Ok(true) => self.toast = Some("Drag finished. Check the folder you dropped into.".to_owned()),
+            Ok(false) if holding => self.toast = Some("Drag canceled: no drop target.".to_owned()),
+            Ok(false) => {
                 self.toast = Some("Files copied to the clipboard. Press Ctrl+V in the folder.".to_owned())
             }
             Err(err) => self.toast = Some(format!("Could not start the drag: {err}")),
