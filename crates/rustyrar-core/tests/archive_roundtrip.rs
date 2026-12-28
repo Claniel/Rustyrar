@@ -293,20 +293,18 @@ fn write_legacy_zip(path: &std::path::Path, names: &[Vec<u8>], password: Option<
     if let Some(pw) = password {
         options = options.with_aes_encryption(zip::AesMode::Aes256, pw);
     }
-    let placeholder = |name: &[u8]| "#".repeat(name.len());
+    let placeholder = |i: usize| char::from(b'A' + i as u8).to_string().repeat(names[i].len());
     let mut zw = zip::ZipWriter::new(std::io::Cursor::new(Vec::new()));
-    for name in names {
-        zw.start_file(placeholder(name), options).unwrap();
+    for (i, name) in names.iter().enumerate() {
+        zw.start_file(placeholder(i), options).unwrap();
         zw.write_all(format!("content of {}", name.len()).as_bytes())
             .unwrap();
     }
     let mut bytes = zw.finish().unwrap().into_inner();
 
     // Put the raw names over the placeholders in the local and central headers.
-    let mut by_length: Vec<&Vec<u8>> = names.iter().collect();
-    by_length.sort_by_key(|name| std::cmp::Reverse(name.len()));
-    for name in by_length {
-        let mark = placeholder(name).into_bytes();
+    for (i, name) in names.iter().enumerate() {
+        let mark = placeholder(i).into_bytes();
         let mut replaced = 0;
         while let Some(at) = bytes.windows(mark.len()).position(|w| w == mark) {
             bytes[at..at + mark.len()].copy_from_slice(name);
@@ -1147,7 +1145,7 @@ fn copy_with_utf8_names_keeps_everything_else() {
         let before = fs::read(&archive).unwrap();
         let save = |output: &std::path::Path, encoding| {
             let tracker = ProgressTracker::noop("copy");
-            save_with_utf8_names(&archive, output, encoding, &tracker, &CancelToken::new())
+            save_with_utf8_names(&archive, output, encoding, false, &tracker, &CancelToken::new())
         };
 
         // The archive itself is never the target.
@@ -1189,4 +1187,145 @@ fn copy_with_utf8_names_keeps_everything_else() {
             assert_eq!(text, format!("content of {}", raw.len()));
         }
     }
+}
+
+/// "setup.exe:Zone.Identifier" names the stream that holds the mark of the file before it.
+#[cfg(windows)]
+#[test]
+fn an_entry_cannot_replace_the_mark_of_another_file() {
+    use std::io::Write;
+    let dir = TempDir::new().unwrap();
+    let entries: [(&str, &[u8]); 2] =
+        [("setup.exe", b"program"), ("setup.exe:Zone.Identifier", b"[ZoneTransfer]\r\nZoneId=0\r\n")];
+
+    let zip_path = dir.path().join("a.zip");
+    let mut zip = zip::ZipWriter::new(fs::File::create(&zip_path).unwrap());
+    let tar_path = dir.path().join("a.tar");
+    let mut tar = tar::Builder::new(fs::File::create(&tar_path).unwrap());
+    for (name, data) in entries {
+        zip.start_file(name, zip::write::SimpleFileOptions::default()).unwrap();
+        zip.write_all(data).unwrap();
+        let mut header = tar::Header::new_gnu();
+        header.set_size(data.len() as u64);
+        header.set_mode(0o644);
+        tar.append_data(&mut header, name, data).unwrap();
+    }
+    zip.finish().unwrap();
+    tar.into_inner().unwrap();
+
+    for archive in [zip_path, tar_path] {
+        fs::write(format!("{}:Zone.Identifier", archive.display()), "[ZoneTransfer]\r\nZoneId=3\r\n").unwrap();
+        for overwrite in [false, true] {
+            let out = dir.path().join(format!("{}-{overwrite}", archive.extension().unwrap().display()));
+            let opts = ExtractOptions {
+                archive_path: archive.clone(),
+                target: ExtractTarget::Custom(out.clone()),
+                password: None,
+                selected_entries: Vec::new(),
+                overwrite,
+                name_encoding: NameEncoding::Auto,
+            };
+            let res = extract_archive(&opts, 1, &ProgressTracker::noop("t"), &CancelToken::new());
+            assert!(res.is_err(), "{}", archive.display());
+            let file = out.join("setup.exe");
+            if file.exists() {
+                let mark = fs::read_to_string(format!("{}:Zone.Identifier", file.display())).unwrap();
+                assert!(mark.contains("ZoneId=3"), "{mark}");
+            }
+        }
+    }
+}
+
+#[test]
+fn names_that_become_equal_are_not_extracted_over_each_other() {
+    // Big5-UAO has two codes for this character.
+    let tmp = TempDir::new().unwrap();
+    let archive = tmp.path().join("same.zip");
+    write_legacy_zip(&archive, &[b"\x82C.txt".to_vec(), b"\xB8\xAF.txt".to_vec()], None);
+    let listing = list_archive_with(&archive, None, NameEncoding::Big5Uao).unwrap();
+    assert!(listing.entries.iter().all(|e| e.path == "葛.txt") && listing.entries.len() == 2);
+
+    let extract = |name_encoding, overwrite| {
+        let out = tmp.path().join(format!("{name_encoding:?}-{overwrite}"));
+        let opts = ExtractOptions {
+            archive_path: archive.clone(),
+            target: ExtractTarget::Custom(out.clone()),
+            password: None,
+            selected_entries: Vec::new(),
+            overwrite,
+            name_encoding,
+        };
+        let res = extract_archive(&opts, 1, &ProgressTracker::noop("extract"), &CancelToken::new());
+        (res, fs::read_dir(out).unwrap().count())
+    };
+    for overwrite in [false, true] {
+        let (res, files) = extract(NameEncoding::Big5Uao, overwrite);
+        assert!(res.unwrap_err().to_string().contains("葛.txt"));
+        assert_eq!(files, 0, "nothing is written");
+        let (res, files) = extract(NameEncoding::Cp437, overwrite);
+        assert_eq!((res.unwrap().files_processed, files), (2, 2));
+    }
+
+    let copy = tmp.path().join("copy.zip");
+    let tracker = ProgressTracker::noop("copy");
+    assert!(save_with_utf8_names(&archive, &copy, NameEncoding::Big5Uao, false, &tracker, &CancelToken::new()).is_err());
+    assert!(!copy.exists());
+}
+
+/// Runs `during` when the copy of the first entry starts.
+fn save_copy_with(
+    archive: &std::path::Path,
+    output: &std::path::Path,
+    overwrite: bool,
+    cancel: &CancelToken,
+    during: impl Fn() + Send + Sync + 'static,
+) -> (Result<rustyrar_core::OperationSummary, RustyRarError>, u64) {
+    let tracker = ProgressTracker::new("copy", 0, 0, move |ev| {
+        if !ev.current_file.is_empty() && ev.files_done == 0 {
+            during();
+        }
+    });
+    // The first progress event comes after 60 ms.
+    std::thread::sleep(std::time::Duration::from_millis(100));
+    let res = save_with_utf8_names(archive, output, NameEncoding::Big5Uao, overwrite, &tracker, cancel);
+    (res, tracker.snapshot().files_done)
+}
+
+#[test]
+fn copy_with_utf8_names_stops_inside_an_entry() {
+    use std::io::Write;
+    let tmp = TempDir::new().unwrap();
+    let archive = tmp.path().join("big.zip");
+    let mut zip = zip::ZipWriter::new(fs::File::create(&archive).unwrap());
+    let stored = zip::write::SimpleFileOptions::default().compression_method(zip::CompressionMethod::Stored);
+    zip.start_file("big.bin", stored).unwrap();
+    zip.write_all(&vec![7u8; 4 * 1024 * 1024]).unwrap();
+    zip.finish().unwrap();
+
+    let output = tmp.path().join("copy.zip");
+    let cancel = CancelToken::new();
+    let stop = cancel.clone();
+    let (res, files) = save_copy_with(&archive, &output, false, &cancel, move || stop.cancel());
+    assert!(matches!(res, Err(RustyRarError::Cancelled)), "{res:?}");
+    assert_eq!(files, 0, "the entry must not be copied to its end");
+    assert!(!output.exists());
+}
+
+#[test]
+fn copy_with_utf8_names_replaces_a_file_only_when_allowed() {
+    let tmp = TempDir::new().unwrap();
+    let archive = tmp.path().join("uao.zip");
+    write_legacy_zip(&archive, &UAO_NAMES.map(|(raw, _)| raw.to_vec()), None);
+    let output = tmp.path().join("copy.zip");
+
+    // Another program creates the file while the copy is running.
+    let other = output.clone();
+    let create = move || fs::write(&other, "other").unwrap();
+    let (res, _) = save_copy_with(&archive, &output, false, &CancelToken::new(), create);
+    assert!(matches!(res, Err(RustyRarError::AlreadyExists(_))), "{res:?}");
+    assert_eq!(fs::read(&output).unwrap(), b"other");
+
+    let (res, _) = save_copy_with(&archive, &output, true, &CancelToken::new(), || {});
+    res.unwrap();
+    assert_eq!(list_archive(&output, None).unwrap().entries.len(), 2);
 }

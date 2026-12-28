@@ -143,7 +143,9 @@ pub fn extract_archive(
             cancel,
         ),
     };
-    cancelled_or(result, cancel)
+    let mut summary = cancelled_or(result, cancel)?;
+    summary.unmarked_files = mark.missed();
+    Ok(summary)
 }
 
 /// Create an archive (`.zip`, `.7z`, `.tar`, `.tar.gz`, `.tar.zst`, `.gz`, `.zst`) with optional
@@ -214,10 +216,12 @@ pub fn create_archive(
 }
 
 /// Save a copy of a ZIP archive with every entry name stored as UTF-8. The data is not recompressed.
+/// An existing file at `output` is replaced only with `overwrite`.
 pub fn save_with_utf8_names(
     archive_path: &Path,
     output: &Path,
     encoding: NameEncoding,
+    overwrite: bool,
     tracker: &ProgressTracker,
     cancel: &CancelToken,
 ) -> Result<OperationSummary, RustyRarError> {
@@ -228,7 +232,7 @@ pub fn save_with_utf8_names(
             format.label()
         )));
     }
-    let result = zip_utf8::save_zip_with_utf8_names(archive_path, output, encoding, tracker, cancel);
+    let result = zip_utf8::save_zip_with_utf8_names(archive_path, output, encoding, overwrite, tracker, cancel);
     cancelled_or(result, cancel)
 }
 

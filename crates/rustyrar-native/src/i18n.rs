@@ -363,6 +363,10 @@ static UK: &[(&str, &str)] = &[
         "File names with hidden direction marks: {}. Check the real file type before you open them.",
         "Імена файлів із прихованими знаками напрямку: {}. Перш ніж відкривати, перевірте справжній тип файлу.",
     ),
+    (
+        "Files without the internet mark: {}. Windows will not warn before it opens them.",
+        "Файли без позначки «з інтернету»: {}. Windows не попередить перед їх відкриттям.",
+    ),
     ("File name encoding", "Кодування імен файлів"),
     ("Automatic", "Автоматично"),
     ("Save a copy with UTF-8 names", "Зберегти копію з іменами UTF-8"),
@@ -514,6 +518,10 @@ static ES: &[(&str, &str)] = &[
     (
         "File names with hidden direction marks: {}. Check the real file type before you open them.",
         "Nombres de archivo con marcas de dirección ocultas: {}. Comprueba el tipo real antes de abrirlos.",
+    ),
+    (
+        "Files without the internet mark: {}. Windows will not warn before it opens them.",
+        "Archivos sin la marca de Internet: {}. Windows no avisará antes de abrirlos.",
     ),
     ("File name encoding", "Codificación de nombres"),
     ("Automatic", "Automática"),
@@ -667,6 +675,10 @@ static TR: &[(&str, &str)] = &[
         "File names with hidden direction marks: {}. Check the real file type before you open them.",
         "Gizli yön işareti içeren dosya adları: {}. Açmadan önce gerçek dosya türünü denetleyin.",
     ),
+    (
+        "Files without the internet mark: {}. Windows will not warn before it opens them.",
+        "İnternet işareti olmayan dosyalar: {}. Windows bunları açmadan önce uyarmaz.",
+    ),
     ("File name encoding", "Dosya adı kodlaması"),
     ("Automatic", "Otomatik"),
     ("Save a copy with UTF-8 names", "UTF-8 adlarla kopyasını kaydet"),
@@ -818,6 +830,10 @@ static DE: &[(&str, &str)] = &[
     (
         "File names with hidden direction marks: {}. Check the real file type before you open them.",
         "Dateinamen mit versteckten Richtungszeichen: {}. Prüfen Sie vor dem Öffnen den tatsächlichen Dateityp.",
+    ),
+    (
+        "Files without the internet mark: {}. Windows will not warn before it opens them.",
+        "Dateien ohne Internet-Markierung: {}. Windows warnt vor dem Öffnen nicht.",
     ),
     ("File name encoding", "Kodierung der Dateinamen"),
     ("Automatic", "Automatisch"),
@@ -971,6 +987,10 @@ static FR: &[(&str, &str)] = &[
         "File names with hidden direction marks: {}. Check the real file type before you open them.",
         "Noms de fichiers avec des marques de direction cachées : {}. Vérifiez leur vrai type avant de les ouvrir.",
     ),
+    (
+        "Files without the internet mark: {}. Windows will not warn before it opens them.",
+        "Fichiers sans la marque Internet : {}. Windows n’avertira pas avant de les ouvrir.",
+    ),
     ("File name encoding", "Encodage des noms de fichiers"),
     ("Automatic", "Automatique"),
     ("Save a copy with UTF-8 names", "Enregistrer une copie avec des noms UTF-8"),
@@ -1122,6 +1142,10 @@ static PT: &[(&str, &str)] = &[
     (
         "File names with hidden direction marks: {}. Check the real file type before you open them.",
         "Nomes de arquivo com marcas de direção ocultas: {}. Confira o tipo real antes de abri-los.",
+    ),
+    (
+        "Files without the internet mark: {}. Windows will not warn before it opens them.",
+        "Arquivos sem a marca da Internet: {}. O Windows não avisará antes de abri-los.",
     ),
     ("File name encoding", "Codificação dos nomes"),
     ("Automatic", "Automática"),
@@ -1275,6 +1299,10 @@ static RU: &[(&str, &str)] = &[
         "File names with hidden direction marks: {}. Check the real file type before you open them.",
         "Имена файлов со скрытыми знаками направления: {}. Перед открытием проверьте настоящий тип файла.",
     ),
+    (
+        "Files without the internet mark: {}. Windows will not warn before it opens them.",
+        "Файлы без метки «из интернета»: {}. Windows не предупредит перед их открытием.",
+    ),
     ("File name encoding", "Кодировка имён файлов"),
     ("Automatic", "Автоматически"),
     ("Save a copy with UTF-8 names", "Сохранить копию с именами в UTF-8"),
@@ -1426,6 +1454,10 @@ static ZH_HANT: &[(&str, &str)] = &[
     (
         "File names with hidden direction marks: {}. Check the real file type before you open them.",
         "檔名含有隱藏的方向控制字元：{} 個。開啟前請確認真正的檔案類型。",
+    ),
+    (
+        "Files without the internet mark: {}. Windows will not warn before it opens them.",
+        "沒有「來自網路」標記的檔案：{} 個。Windows 開啟前不會警告。",
     ),
     ("File name encoding", "檔名編碼"),
     ("Automatic", "自動"),
@@ -1580,6 +1612,10 @@ static ZH_HANS: &[(&str, &str)] = &[
         "File names with hidden direction marks: {}. Check the real file type before you open them.",
         "文件名含有隐藏的方向控制字符：{} 个。打开前请确认真正的文件类型。",
     ),
+    (
+        "Files without the internet mark: {}. Windows will not warn before it opens them.",
+        "没有“来自网络”标记的文件：{} 个。Windows 打开前不会警告。",
+    ),
     ("File name encoding", "文件名编码"),
     ("Automatic", "自动"),
     ("Save a copy with UTF-8 names", "另存文件名为 UTF-8 的副本"),
@@ -1732,6 +1768,10 @@ static JA: &[(&str, &str)] = &[
     (
         "File names with hidden direction marks: {}. Check the real file type before you open them.",
         "隠れた方向制御文字を含むファイル名：{} 件。開く前に実際のファイルの種類を確認してください。",
+    ),
+    (
+        "Files without the internet mark: {}. Windows will not warn before it opens them.",
+        "「インターネットから取得」の印がないファイル：{} 件。開くときに Windows の警告は出ません。",
     ),
     ("File name encoding", "ファイル名の文字コード"),
     ("Automatic", "自動"),
@@ -1898,6 +1938,10 @@ static ID: &[(&str, &str)] = &[
     (
         "File names with hidden direction marks: {}. Check the real file type before you open them.",
         "Nama berkas dengan tanda arah tersembunyi: {}. Periksa jenis berkas sebenarnya sebelum membukanya.",
+    ),
+    (
+        "Files without the internet mark: {}. Windows will not warn before it opens them.",
+        "Berkas tanpa tanda internet: {}. Windows tidak akan memperingatkan sebelum membukanya.",
     ),
     ("File name encoding", "Pengodean nama berkas"),
     ("Automatic", "Otomatis"),

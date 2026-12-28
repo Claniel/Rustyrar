@@ -1,4 +1,5 @@
 use rayon::prelude::*;
+use std::collections::HashSet;
 use std::fs::{self, File};
 use std::io::{self, BufReader, BufWriter, Read, Write};
 use std::path::Path;
@@ -268,6 +269,7 @@ pub fn create_zip(
         elapsed_ms: snap.elapsed_ms,
         average_speed_mb_s: snap.speed_mb_s,
         volume_count,
+        unmarked_files: 0,
     })
 }
 
@@ -295,6 +297,7 @@ pub fn extract_zip(
     let names = decode_entry_names(&index_archive, encoding)?.names;
     let mut file_indices: Vec<usize> = Vec::new();
     let mut total_bytes = 0u64;
+    let mut targets: HashSet<String> = HashSet::new();
 
     for (i, raw_name) in names.iter().enumerate() {
         cancel.check()?;
@@ -332,6 +335,13 @@ pub fn extract_zip(
             }
             if target.exists() && !overwrite {
                 return Err(RustyRarError::AlreadyExists(target.display().to_string()));
+            }
+            // Some encodings have two codes for one character, so different entries can get the
+            // same name. One of them would be lost.
+            if let Some(name) = targets.replace(norm) {
+                return Err(RustyRarError::InvalidInput(format!(
+                    "two files in the archive have the name '{name}' with this name encoding"
+                )));
             }
             if !target.exists() {
                 partial_guard.track(target.clone());
@@ -415,6 +425,7 @@ pub fn extract_zip(
         elapsed_ms: snap.elapsed_ms,
         average_speed_mb_s: snap.speed_mb_s,
         volume_count: vol_set.volume_count(),
+        unmarked_files: 0,
     })
 }
 

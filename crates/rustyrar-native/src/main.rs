@@ -489,6 +489,8 @@ struct SharedState {
     result: Option<OpResult>,
     done: bool,
     had_error: bool,
+    /// The success message has a warning, so a quick window must not close by itself.
+    has_warning: bool,
 }
 
 /// What to run again once the user has typed the password.
@@ -611,8 +613,10 @@ struct RustyRarApp {
     listing: Option<ArchiveListing>,
     /// Entries whose names have hidden direction marks, so they can show a false file type.
     disguised_names: usize,
-    /// Chosen encoding for the unmarked file names of the open archive.
+    /// Chosen encoding for the unmarked file names of `listing`.
     name_encoding: NameEncoding,
+    /// Encoding of the archive that is being read. It belongs to `listing` only after a success.
+    open_encoding: NameEncoding,
     current_dir: String,
     archive_password: String,
     last_op: Option<PasswordRetry>,
@@ -719,6 +723,7 @@ impl RustyRarApp {
             listing: None,
             disguised_names: 0,
             name_encoding: NameEncoding::Auto,
+            open_encoding: NameEncoding::Auto,
             current_dir: String::new(),
             archive_password: String::new(),
             last_op: None,
@@ -775,6 +780,7 @@ impl RustyRarApp {
                 result: None,
                 done: false,
                 had_error: false,
+                has_warning: false,
             })),
             quick_close_at: None,
             drag_out_active: false,
@@ -897,12 +903,12 @@ impl RustyRarApp {
         // A password typed for one archive must not be reused for the next one.
         self.archive_password.clear();
         self.password_prompt = None;
-        self.name_encoding = NameEncoding::Auto;
-        self.read_archive(path, then_extract);
+        self.read_archive(path, then_extract, NameEncoding::Auto);
     }
 
-    /// Reads the file list with the password and the name encoding in use.
-    fn read_archive(&mut self, path: PathBuf, then_extract: bool) {
+    /// Reads the file list with the password in use and the given name encoding.
+    fn read_archive(&mut self, path: PathBuf, then_extract: bool, encoding: NameEncoding) {
+        self.open_encoding = encoding;
         let (tx, rx) = std::sync::mpsc::channel();
         self.open_rx = Some(rx);
         self.open_path = Some(path.clone());
@@ -926,7 +932,6 @@ impl RustyRarApp {
             s.status = i18n::trf(self.language, "Reading {}...", &[&name]);
         }
         let password = (!self.archive_password.is_empty()).then(|| self.archive_password.clone());
-        let encoding = self.name_encoding;
         thread::spawn(move || {
             let res = list_archive_with(&path, password.as_deref(), encoding).map_err(|e| e.to_string());
             let _ = tx.send(res);
@@ -987,6 +992,7 @@ impl RustyRarApp {
             .filter(|e| rustyrar_core::has_hidden_direction(&e.path))
             .count();
         self.listing = Some(listing);
+        self.name_encoding = self.open_encoding;
         self.current_dir.clear();
         // A filter typed for an earlier archive must not flatten the new one.
         self.filter.clear();
@@ -1073,7 +1079,7 @@ impl RustyRarApp {
 
     fn open_with_current_password(&mut self, path: PathBuf) {
         let pw = (!self.archive_password.is_empty()).then_some(self.archive_password.as_str());
-        match list_archive_with(&path, pw, self.name_encoding) {
+        match list_archive_with(&path, pw, self.open_encoding) {
             Ok(listing) => {
                 self.apply_listing(path.clone(), listing);
                 if std::mem::replace(&mut self.pending_extract, false) {
@@ -1083,6 +1089,14 @@ impl RustyRarApp {
             Err(e) => {
                 self.handle_op_error(e.to_string(), Some(PasswordRetry::Open(path)));
             }
+        }
+    }
+
+    /// The chosen name encoding belongs to the open archive. Finder can extract another one.
+    fn encoding_for(&self, archive: &std::path::Path) -> NameEncoding {
+        match &self.listing {
+            Some(l) if l.archive_path == archive => self.name_encoding,
+            _ => NameEncoding::Auto,
         }
     }
 
@@ -1286,7 +1300,7 @@ impl RustyRarApp {
         let cancel = self.cancel.clone();
         let shared = self.shared.clone();
         let password = (!self.archive_password.is_empty()).then(|| self.archive_password.clone());
-        let name_encoding = self.name_encoding;
+        let name_encoding = self.encoding_for(&archive_path);
         let lang = self.language;
         {
             let mut s = shared.lock().unwrap();
@@ -1323,7 +1337,10 @@ impl RustyRarApp {
             if res.is_ok() {
                 s.progress_pct = 100.0;
             }
+            let warning = res.as_ref().ok().and_then(|sum| unmarked_warning(lang, sum));
+            s.has_warning = warning.is_some();
             s.status = match &res {
+                Ok(_) if warning.is_some() => warning.unwrap_or_default(),
                 Ok(sum) => i18n::trf(
                     lang,
                     "Extracted {} files ({}) in {}s",
@@ -1362,7 +1379,7 @@ impl RustyRarApp {
         let cancel = self.cancel.clone();
         let shared = self.shared.clone();
         let password = if self.archive_password.is_empty() { None } else { Some(self.archive_password.clone()) };
-        let name_encoding = self.name_encoding;
+        let name_encoding = self.encoding_for(&archive_path);
         // Zip bomb check.
         if let Some(ratio) = self.zip_bomb_ratio(&archive_path) {
             let mut s = self.shared.lock().unwrap();
@@ -1639,6 +1656,7 @@ impl RustyRarApp {
             elapsed_ms,
             average_speed_mb_s: (bytes as f64 / (1024.0 * 1024.0)) / secs,
             volume_count,
+            unmarked_files: 0,
         })
     }
 
@@ -1776,7 +1794,7 @@ impl RustyRarApp {
         }
         thread::spawn(move || {
             let tracker = Self::make_tracker("copy", shared.clone());
-            let res = rustyrar_core::save_with_utf8_names(&archive_path, &output, encoding, &tracker, &cancel)
+            let res = rustyrar_core::save_with_utf8_names(&archive_path, &output, encoding, true, &tracker, &cancel)
                 .map_err(|e| e.to_string());
             let mut s = shared.lock().unwrap();
             s.busy = false;
@@ -1879,7 +1897,7 @@ impl RustyRarApp {
                             &format!("{:.2}", sum.elapsed_ms as f64 / 1000.0),
                         ],
                     ));
-                    self.last_error = None;
+                    self.last_error = unmarked_warning(self.language, &sum);
                 }
                 OpResult::Extract(Err(e)) | OpResult::Test(Err(e)) => {
                     let retry = self.last_op.take();
@@ -2001,13 +2019,14 @@ impl RustyRarApp {
 
     /// Progress window opened from the Explorer menu.
     fn draw_quick_mode(&mut self, ctx: &egui::Context) {
-        let (busy, status, done, had_error, pct, cur_file, stats) = {
+        let (busy, status, done, had_error, has_warning, pct, cur_file, stats) = {
             let s = self.shared.lock().unwrap();
             (
                 s.busy,
                 s.status.clone(),
                 s.done,
                 s.had_error,
+                s.has_warning,
                 s.progress_pct,
                 s.current_file.clone(),
                 QuickStats {
@@ -2024,10 +2043,10 @@ impl RustyRarApp {
         let failed = had_error && !asking && (!cancelled || status.starts_with(DELETE_FAILED));
         let paused = busy && self.cancel.is_paused();
 
-        // Close by itself after a success. On an error or a cancel the window stays open,
+        // Close by itself after a success. On an error, a warning or a cancel the window stays open,
         // so the message can be read.
         let mut closes_in: Option<u64> = None;
-        if done && !had_error {
+        if done && !had_error && !has_warning {
             let started = *self
                 .quick_close_at
                 .get_or_insert_with(std::time::Instant::now);
@@ -2295,8 +2314,7 @@ impl RustyRarApp {
             }
             (Action::Test, Some(a)) => self.start_test(a),
             (Action::SetNameEncoding(encoding), Some(a)) => {
-                self.name_encoding = encoding;
-                self.read_archive(a, false);
+                self.read_archive(a, false, encoding);
             }
             (Action::SaveUtf8Copy, Some(a)) => {
                 let stem = rustyrar_core::archive_folder_stem(&a);
@@ -4165,11 +4183,21 @@ fn move_row_selection(
     }
 }
 
+/// What to tell the user when the target drive could not store the Mark of the Web.
+fn unmarked_warning(lang: Language, sum: &OperationSummary) -> Option<String> {
+    let key = "Files without the internet mark: {}. Windows will not warn before it opens them.";
+    (sum.unmarked_files > 0).then(|| i18n::trf(lang, key, &[&sum.unmarked_files.to_string()]))
+}
+
 fn build_dir_view(entries: &[ArchiveEntry], current_dir: &str, filter_lower: &str) -> Vec<DisplayRow> {
     if !filter_lower.is_empty() {
         let mut out: Vec<DisplayRow> = entries
             .iter()
-            .filter(|e| e.path.to_lowercase().contains(filter_lower))
+            .filter(|e| {
+                // The list shows hidden marks as "[U+202E]", so that text must be found as well.
+                e.path.to_lowercase().contains(filter_lower)
+                    || rustyrar_core::visible_name(&e.path).to_lowercase().contains(filter_lower)
+            })
             .map(|e| {
                 let norm = normalize_archive_path(&e.path);
                 DisplayRow {
@@ -4406,6 +4434,16 @@ mod dir_view_tests {
         let rows = build_dir_view(&entries, "TryLook.app", "icon");
         assert_eq!(rows.len(), 1);
         assert_eq!(rows[0].display_name, "TryLook.app/Contents/Resources/icon.icns");
+    }
+
+    #[test]
+    fn filter_finds_disguised_names_as_they_are_shown() {
+        let entries = vec![mk("invoice\u{202E}fdp.exe", false, 1), mk("README.md", false, 1)];
+        for filter in ["[u+202e]", "invoice[u+202e]fdp.exe", "\u{202E}fdp"] {
+            let rows = build_dir_view(&entries, "", filter);
+            assert_eq!(rows.len(), 1, "{filter}");
+            assert_eq!(rows[0].full_path, "invoice\u{202E}fdp.exe");
+        }
     }
 
     #[test]

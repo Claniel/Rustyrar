@@ -10,6 +10,8 @@ use crate::RustyRarError;
 /// - Rejects NUL bytes, drive prefixes (`C:\`), UNC prefixes (`\\host\share`), root `/`, and `..`.
 /// - Normalizes Windows and POSIX separators (`\` -> `/`).
 /// - Rejects Windows reserved device names (`CON`, `NUL`, `COM1`, etc.).
+/// - On Windows, rejects `:`. There `a.exe:Zone.Identifier` is not a file but a stream of `a.exe`,
+///   and writing it would replace the Mark of the Web of that file.
 /// - Ensures every existing parent directory along the resolved path does not escape
 ///   `dest_root` via symlinks/junctions.
 pub fn sanitize_extract_path(dest_root: &Path, raw_entry_path: &str) -> Result<PathBuf, RustyRarError> {
@@ -23,6 +25,12 @@ pub fn sanitize_extract_path(dest_root: &Path, raw_entry_path: &str) -> Result<P
 
     let mut out = dest_root.to_path_buf();
     for segment in rel.split('/') {
+        if cfg!(windows) && segment.contains(':') {
+            return Err(RustyRarError::UnsafePath {
+                entry: raw_entry_path.to_owned(),
+                reason: "':' in a file name is forbidden on Windows".to_owned(),
+            });
+        }
         if is_windows_reserved_name(segment) {
             return Err(RustyRarError::UnsafePath {
                 entry: raw_entry_path.to_owned(),
@@ -295,6 +303,14 @@ mod tests {
         for bad in bad_cases {
             let res = sanitize_extract_path(dir.path(), bad);
             assert!(res.is_err(), "expected Zip-Slip rejection for '{bad}'");
+        }
+    }
+
+    #[test]
+    fn a_colon_is_only_rejected_where_it_names_a_stream() {
+        let dir = TempDir::new().unwrap();
+        for name in ["a.exe:Zone.Identifier", "docs/a.exe::$DATA", "docs:x/a.txt"] {
+            assert_eq!(sanitize_extract_path(dir.path(), name).is_err(), cfg!(windows), "{name}");
         }
     }
 

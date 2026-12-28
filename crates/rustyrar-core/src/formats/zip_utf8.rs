@@ -1,7 +1,7 @@
 //! Saves a copy of a ZIP archive whose entry names are all stored as UTF-8.
 
 use std::fs::{self, File};
-use std::io::{BufReader, BufWriter, Read, Seek, Write};
+use std::io::{BufReader, BufWriter, ErrorKind, Read, Seek, Write};
 use std::path::Path;
 
 use zip::{ZipArchive, ZipWriter};
@@ -9,16 +9,18 @@ use zip::{ZipArchive, ZipWriter};
 use crate::RustyRarError;
 use crate::formats::zip_names::{decode_entry_names, needs_utf8_name};
 use crate::model::{ArchiveFormat, NameEncoding, OperationSummary};
-use crate::progress::{CancelToken, ProgressTracker};
+use crate::progress::{CancelReader, CancelToken, ProgressTracker};
 use crate::volume::{MultiVolumeReader, resolve_volume_set};
 use crate::zone_mark::ZoneMark;
 
 /// Copies the archive to `output`. Only the names change: the compressed data is copied as it is,
-/// so encrypted entries need no password. The original archive is not touched.
+/// so encrypted entries need no password. The original archive is not touched, and another file at
+/// `output` is replaced only with `overwrite`.
 pub fn save_zip_with_utf8_names(
     archive_path: &Path,
     output: &Path,
     encoding: NameEncoding,
+    overwrite: bool,
     tracker: &ProgressTracker,
     cancel: &CancelToken,
 ) -> Result<OperationSummary, RustyRarError> {
@@ -32,10 +34,13 @@ pub fn save_zip_with_utf8_names(
         ));
     }
 
-    let open = || -> Result<_, RustyRarError> {
-        Ok(ZipArchive::new(BufReader::new(MultiVolumeReader::open(&vol_set)?))?)
-    };
-    let mut source = open()?;
+    if !overwrite && output.exists() {
+        return Err(RustyRarError::AlreadyExists(output.display().to_string()));
+    }
+
+    // Copying and checking both read the archive, so this reader stops both of them.
+    let reader = CancelReader::new(MultiVolumeReader::open(&vol_set)?, cancel);
+    let mut source = ZipArchive::new(BufReader::new(reader))?;
     let names = decode_entry_names(&source, encoding)?.names;
     let mut total = 0u64;
     for i in 0..source.len() {
@@ -72,8 +77,17 @@ pub fn save_zip_with_utf8_names(
     // Temporary files are private on Unix; the copy gets the permissions of the archive.
     #[cfg(unix)]
     fs::set_permissions(temp.path(), fs::metadata(&vol_set.first_volume)?.permissions())?;
-    ZoneMark::of_archive(&vol_set.volumes).apply(temp.path());
-    temp.persist(output).map_err(|e| e.error)?;
+    let mark = ZoneMark::of_archive(&vol_set.volumes);
+    mark.apply(temp.path());
+    if overwrite {
+        temp.persist(output).map_err(|e| e.error)?;
+    } else {
+        // The file can also have been created since the check at the start.
+        temp.persist_noclobber(output).map_err(|e| match e.error.kind() {
+            ErrorKind::AlreadyExists => RustyRarError::AlreadyExists(output.display().to_string()),
+            _ => e.error.into(),
+        })?;
+    }
 
     tracker.finish();
     let snap = tracker.snapshot();
@@ -85,6 +99,7 @@ pub fn save_zip_with_utf8_names(
         elapsed_ms: snap.elapsed_ms,
         average_speed_mb_s: snap.speed_mb_s,
         volume_count: 1,
+        unmarked_files: mark.missed(),
     })
 }
 
