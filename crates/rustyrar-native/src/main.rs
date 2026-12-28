@@ -1461,13 +1461,20 @@ impl RustyRarApp {
             ctx.request_repaint();
             return;
         }
+        let holding = ctx.input(|i| i.pointer.primary_down());
+        let inside = ctx.input(|i| i.pointer.interact_pos().is_some());
+        // Wait until the pointer leaves the window before starting the drag.
+        // Starting it inside would drop the files back into this app.
+        if holding && inside {
+            ctx.request_repaint();
+            return;
+        }
         self.drag_out_active = false;
         let Some(files) = files else {
             // The extraction failed. Its error is already in the status line.
             self.toast = Some(status);
             return;
         };
-        let holding = ctx.input(|i| i.pointer.primary_down());
         let result = if holding {
             drag_out::do_drag(&files)
         } else {
