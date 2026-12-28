@@ -2923,7 +2923,9 @@ impl RustyRarApp {
             .show_separator_line(false)
             .show(ctx, |ui| self.draw_status_bar(ui, &p, busy));
 
-        // Handle drag-and-drop archive opening
+        // Handle drag-and-drop archive opening. Files coming from our own drag-out
+        // temp folder are ignored, so an in-app drop does not try to open the
+        // extracted files as an archive.
         let dropped: Vec<PathBuf> = ctx.input(|i| {
             i.raw
                 .dropped_files
@@ -2931,10 +2933,14 @@ impl RustyRarApp {
                 .filter_map(|f| f.path.clone())
                 .collect()
         });
+        let drag_temp_root = std::env::temp_dir().join("RustyRAR").join("drag");
         if let Some(first) = dropped.first() {
-            // Read the dropped archive in a background thread, then extract it into its
-            // own folder. The window keeps drawing and the progress box shows the work.
-            self.open_archive_with(first.clone(), true);
+            let is_own_drag = first.starts_with(&drag_temp_root) || self.drag_out_active;
+            if !is_own_drag {
+                // Read the dropped archive in a background thread, then extract it into its
+                // own folder. The window keeps drawing and the progress box shows the work.
+                self.open_archive_with(first.clone(), true);
+            }
         }
 
         // Taken out while drawing, so it is not cloned on every frame.
