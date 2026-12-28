@@ -330,8 +330,11 @@ fn run(cli: Cli, cancel: &CancelToken) -> Result<(), Box<dyn std::error::Error>>
                 overwrite,
                 name_encoding: encoding.into(),
             };
-            let summary = extract_archive(&opts, threads, &tracker, cancel)?;
+            let result = extract_archive(&opts, threads, &tracker, cancel);
             eprintln!();
+            // Before the error: files that were extracted before it can remain.
+            warn_unmarked(&tracker);
+            let summary = result?;
             println!(
                 "Extracted to {} ({}) — {} files ({}) in {} ms ({:.2} MB/s)",
                 summary.output_path.display(),
@@ -341,12 +344,6 @@ fn run(cli: Cli, cancel: &CancelToken) -> Result<(), Box<dyn std::error::Error>>
                 summary.elapsed_ms,
                 summary.average_speed_mb_s
             );
-            if summary.unmarked_files > 0 {
-                eprintln!(
-                    "warning: files without the internet mark: {}. Windows will not warn before it opens them.",
-                    summary.unmarked_files
-                );
-            }
         }
         Commands::Utf8Names {
             archive,
@@ -357,6 +354,7 @@ fn run(cli: Cli, cancel: &CancelToken) -> Result<(), Box<dyn std::error::Error>>
             let summary =
                 save_with_utf8_names(&archive, &output, encoding.into(), false, &tracker, cancel)?;
             eprintln!();
+            warn_unmarked(&tracker);
             println!(
                 "Saved {} — {} entries in {} ms",
                 summary.output_path.display(),
@@ -415,6 +413,15 @@ fn warn_hidden_direction(listing: &ArchiveListing) {
     if count > 0 {
         eprintln!(
             "warning: file names with hidden direction marks: {count}. Check the real file type before you open them."
+        );
+    }
+}
+
+fn warn_unmarked(tracker: &ProgressTracker) {
+    if tracker.unmarked_files() > 0 {
+        eprintln!(
+            "warning: files without the internet mark: {}. Windows will not warn before it opens them.",
+            tracker.unmarked_files()
         );
     }
 }

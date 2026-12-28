@@ -143,8 +143,9 @@ pub fn extract_archive(
             cancel,
         ),
     };
+    tracker.set_unmarked_files(mark.missed());
     let mut summary = cancelled_or(result, cancel)?;
-    summary.unmarked_files = mark.missed();
+    summary.unmarked_files = tracker.unmarked_files();
     Ok(summary)
 }
 

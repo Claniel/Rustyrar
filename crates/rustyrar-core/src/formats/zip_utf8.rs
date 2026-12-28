@@ -79,6 +79,8 @@ pub fn save_zip_with_utf8_names(
     fs::set_permissions(temp.path(), fs::metadata(&vol_set.first_volume)?.permissions())?;
     let mark = ZoneMark::of_archive(&vol_set.volumes);
     mark.apply(temp.path());
+    // Counted before the file gets its final name.
+    tracker.set_unmarked_files(mark.missed());
     if overwrite {
         temp.persist(output).map_err(|e| e.error)?;
     } else {
@@ -99,7 +101,7 @@ pub fn save_zip_with_utf8_names(
         elapsed_ms: snap.elapsed_ms,
         average_speed_mb_s: snap.speed_mb_s,
         volume_count: 1,
-        unmarked_files: mark.missed(),
+        unmarked_files: tracker.unmarked_files(),
     })
 }
 

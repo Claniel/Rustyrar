@@ -464,7 +464,8 @@ const SOURCE_KEPT: &str = "Archive created. The original files were not deleted.
 const DELETE_FAILED: &str = "Archive created, but the source was not deleted";
 
 enum OpResult {
-    Extract(Result<OperationSummary, String>),
+    /// The number counts the files without the Mark of the Web, also after an error.
+    Extract(Result<OperationSummary, String>, u64),
     Create(Result<OperationSummary, String>),
     Test(Result<TestSummary, String>),
     #[cfg(windows)]
@@ -489,7 +490,7 @@ struct SharedState {
     result: Option<OpResult>,
     done: bool,
     had_error: bool,
-    /// The success message has a warning, so a quick window must not close by itself.
+    /// The status has a warning, so a quick window shows all of it and does not close by itself.
     has_warning: bool,
 }
 
@@ -1337,10 +1338,12 @@ impl RustyRarApp {
             if res.is_ok() {
                 s.progress_pct = 100.0;
             }
-            let warning = res.as_ref().ok().and_then(|sum| unmarked_warning(lang, sum));
+            let unmarked = tracker.unmarked_files();
+            let warning = unmarked_warning(lang, unmarked);
             s.has_warning = warning.is_some();
             s.status = match &res {
                 Ok(_) if warning.is_some() => warning.unwrap_or_default(),
+                Err(err) => add_warning(err.clone(), warning),
                 Ok(sum) => i18n::trf(
                     lang,
                     "Extracted {} files ({}) in {}s",
@@ -1350,9 +1353,8 @@ impl RustyRarApp {
                         &format!("{:.2}", sum.elapsed_ms as f64 / 1000.0),
                     ],
                 ),
-                Err(err) => err.clone(),
             };
-            s.result = Some(OpResult::Extract(res));
+            s.result = Some(OpResult::Extract(res, unmarked));
         });
     }
 
@@ -1874,20 +1876,26 @@ impl RustyRarApp {
         };
         if let Some(res) = taken {
             match res {
-                OpResult::Extract(Err(_)) | OpResult::Create(Err(_)) | OpResult::Test(Err(_))
+                OpResult::Extract(Err(_), _) | OpResult::Create(Err(_)) | OpResult::Test(Err(_))
                     if self.cancel.is_cancelled() =>
                 {
                     // A cancel can arrive when the archive is already complete.
                     let kept = i18n::tr(self.language, SOURCE_KEPT);
+                    let mut warning = None;
                     let msg = match res {
                         OpResult::Create(Err(e)) if e == kept || e.starts_with(DELETE_FAILED) => e,
+                        OpResult::Extract(_, unmarked) => {
+                            warning = unmarked_warning(self.language, unmarked);
+                            add_warning(i18n::tr(self.language, "Operation cancelled").to_owned(), warning.clone())
+                        }
                         _ => i18n::tr(self.language, "Operation cancelled").to_owned(),
                     };
                     self.shared.lock().unwrap().status = msg.clone();
+                    // A toast is green, so a warning goes to the error line.
+                    self.last_error = warning.is_some().then(|| msg.clone());
                     self.toast = Some(msg);
-                    self.last_error = None;
                 }
-                OpResult::Extract(Ok(sum)) => {
+                OpResult::Extract(Ok(sum), unmarked) => {
                     self.toast = Some(i18n::trf(
                         self.language,
                         "Extracted {} files ({}) in {}s",
@@ -1897,9 +1905,18 @@ impl RustyRarApp {
                             &format!("{:.2}", sum.elapsed_ms as f64 / 1000.0),
                         ],
                     ));
-                    self.last_error = unmarked_warning(self.language, &sum);
+                    self.last_error = unmarked_warning(self.language, unmarked);
                 }
-                OpResult::Extract(Err(e)) | OpResult::Test(Err(e)) => {
+                OpResult::Extract(Err(e), unmarked) => {
+                    let retry = self.last_op.take();
+                    self.handle_op_error(e, retry);
+                    let warning = unmarked_warning(self.language, unmarked);
+                    self.last_error = match self.last_error.take() {
+                        Some(e) => Some(add_warning(e, warning)),
+                        None => warning,
+                    };
+                }
+                OpResult::Test(Err(e)) => {
                     let retry = self.last_op.take();
                     self.handle_op_error(e, retry);
                 }
@@ -2196,7 +2213,7 @@ impl RustyRarApp {
                     if Self::password_fields(ui, &p, lang, prompt) {
                         answer = Some(true);
                     }
-                } else if failed {
+                } else if failed || has_warning {
                     Frame::none()
                         .fill(p.error_fill)
                         .rounding(Rounding::same(7.0))
@@ -4184,9 +4201,17 @@ fn move_row_selection(
 }
 
 /// What to tell the user when the target drive could not store the Mark of the Web.
-fn unmarked_warning(lang: Language, sum: &OperationSummary) -> Option<String> {
+fn unmarked_warning(lang: Language, unmarked: u64) -> Option<String> {
     let key = "Files without the internet mark: {}. Windows will not warn before it opens them.";
-    (sum.unmarked_files > 0).then(|| i18n::trf(lang, key, &[&sum.unmarked_files.to_string()]))
+    (unmarked > 0).then(|| i18n::trf(lang, key, &[&unmarked.to_string()]))
+}
+
+/// Files that were extracted before an error or a cancel can remain, so both texts are needed.
+fn add_warning(message: String, warning: Option<String>) -> String {
+    match warning {
+        Some(warning) => format!("{message}. {warning}"),
+        None => message,
+    }
 }
 
 fn build_dir_view(entries: &[ArchiveEntry], current_dir: &str, filter_lower: &str) -> Vec<DisplayRow> {
@@ -4444,6 +4469,13 @@ mod dir_view_tests {
             assert_eq!(rows.len(), 1, "{filter}");
             assert_eq!(rows[0].full_path, "invoice\u{202E}fdp.exe");
         }
+    }
+
+    #[test]
+    fn an_error_keeps_the_warning_about_unmarked_files() {
+        let text = |unmarked| add_warning("disk full".to_owned(), unmarked_warning(Language::En, unmarked));
+        assert_eq!(text(0), "disk full");
+        assert!(text(2).starts_with("disk full. Files without the internet mark: 2."));
     }
 
     #[test]
