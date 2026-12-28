@@ -1391,6 +1391,7 @@ impl RustyRarApp {
         let name_encoding = self.encoding_for(&archive_path);
         // Zip bomb check.
         if let Some(ratio) = self.zip_bomb_ratio(&archive_path) {
+            self.drag_out_active = false;
             let mut s = self.shared.lock().unwrap();
             s.status = format!("Possible zip bomb ({}:1). Drag aborted.", ratio);
             s.had_error = true;
@@ -2713,7 +2714,7 @@ impl RustyRarApp {
             .auto_shrink([false; 2])
             .show_rows(ui, ROW, rows.len() + first, |ui, range| {
                 for line in range {
-                    let (rect, resp) = ui.allocate_exact_size(vec2(ui.available_width(), ROW), Sense::click());
+                    let (rect, resp) = ui.allocate_exact_size(vec2(ui.available_width(), ROW), Sense::click_and_drag());
                     let row = line.checked_sub(first).map(|idx| (idx, &rows[idx]));
                     let is_sel = row.is_some_and(|(_, r)| self.selected.contains(&r.full_path));
                     let name = row.map_or("..".into(), |(_, r)| rustyrar_core::visible_name(&r.display_name));
@@ -2794,9 +2795,7 @@ impl RustyRarApp {
                                 action = Some(act);
                             }
                         }
-                    });
-                    #[cfg(windows)]
-                    {
+                        #[cfg(windows)]
                         if ui
                             .add_enabled(ready, egui::Button::new(i18n::tr(lang, "Copy")))
                             .clicked()
@@ -2804,7 +2803,7 @@ impl RustyRarApp {
                             ui.close_menu();
                             action = Some(Action::DragOut);
                         }
-                    }
+                    });
                     // The full name only matters when the column cuts it.
                     if cut {
                         resp.on_hover_text_at_pointer(name);
@@ -2824,7 +2823,9 @@ impl RustyRarApp {
         });
         if pressed {
             if let Some(pos) = pointer {
-                if table_rect.contains(pos) {
+                // A press on a row starts a file drag, not a selection box.
+                let on_row = row_rects.iter().any(|(rect, _)| rect.contains(pos));
+                if table_rect.contains(pos) && !on_row {
                     self.drag_start = Some(pos);
                     self.drag_base = self.selected.clone();
                 }
