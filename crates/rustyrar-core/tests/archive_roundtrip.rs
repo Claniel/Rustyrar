@@ -1,7 +1,8 @@
 use rustyrar_core::{
     ArchiveFormat, CancelToken, CompressionLevel, CreateOptions, ExtractOptions, ExtractTarget,
-    PreviewContent, ProgressTracker, RustyRarError, VolumeKind, archive_folder_stem,
-    create_archive, extract_archive, list_archive, preview_entry, resolve_volume_set, test_archive,
+    NameEncoding, PreviewContent, ProgressTracker, RustyRarError, VolumeKind, archive_folder_stem,
+    create_archive, extract_archive, list_archive, list_archive_with, preview_entry,
+    preview_entry_with, resolve_volume_set, save_with_utf8_names, test_archive,
 };
 use std::fs;
 use std::io::Write;
@@ -67,6 +68,7 @@ fn zip_roundtrip_and_preview() {
             password: None,
             selected_entries: vec![],
             overwrite: true,
+            name_encoding: NameEncoding::Auto,
         },
         4,
         &ProgressTracker::noop("extract"),
@@ -111,6 +113,7 @@ fn zip_aes256_password_protection() {
             password: Some("wrong-pw".to_owned()),
             selected_entries: vec![],
             overwrite: true,
+            name_encoding: NameEncoding::Auto,
         },
         2,
         &ProgressTracker::noop("extract"),
@@ -130,6 +133,7 @@ fn zip_aes256_password_protection() {
             password: Some("hunter2-aes256".to_owned()),
             selected_entries: vec![],
             overwrite: true,
+            name_encoding: NameEncoding::Auto,
         },
         2,
         &ProgressTracker::noop("extract"),
@@ -171,6 +175,7 @@ fn sevenz_encrypted_and_targz_and_zst_roundtrips() {
             password: Some("7z-secret".to_owned()),
             selected_entries: vec![],
             overwrite: true,
+            name_encoding: NameEncoding::Auto,
         },
         0,
         &ProgressTracker::noop("extract"),
@@ -203,6 +208,7 @@ fn sevenz_encrypted_and_targz_and_zst_roundtrips() {
             password: None,
             selected_entries: vec![],
             overwrite: true,
+            name_encoding: NameEncoding::Auto,
         },
         0,
         &ProgressTracker::noop("extract"),
@@ -237,6 +243,7 @@ fn sevenz_encrypted_and_targz_and_zst_roundtrips() {
             password: None,
             selected_entries: vec![],
             overwrite: true,
+            name_encoding: NameEncoding::Auto,
         },
         2,
         &ProgressTracker::noop("extract"),
@@ -268,6 +275,7 @@ fn blocks_zip_slip_malicious_archive() {
             password: None,
             selected_entries: vec![],
             overwrite: true,
+            name_encoding: NameEncoding::Auto,
         },
         2,
         &ProgressTracker::noop("extract"),
@@ -355,6 +363,7 @@ fn legacy_encoded_zip_names_are_readable_everywhere() {
                     password: password.map(str::to_owned),
                     selected_entries: selected,
                     overwrite: true,
+                    name_encoding: NameEncoding::Auto,
                 },
                 2,
                 &ProgressTracker::noop("extract"),
@@ -387,6 +396,7 @@ fn blocks_zip_slip_in_legacy_encoded_names() {
             password: None,
             selected_entries: vec![],
             overwrite: true,
+            name_encoding: NameEncoding::Auto,
         },
         2,
         &ProgressTracker::noop("extract"),
@@ -727,6 +737,7 @@ fn extraction_cancel_leaves_no_partial_files() {
                 password: None,
                 selected_entries: vec![],
                 overwrite: true,
+                name_encoding: NameEncoding::Auto,
             },
             1,
             &tracker,
@@ -830,6 +841,7 @@ fn multivolume_zip_7z_and_tarzst_roundtrips() {
             password: Some("split-zip-pw".to_owned()),
             selected_entries: vec![],
             overwrite: true,
+            name_encoding: NameEncoding::Auto,
         },
         2,
         &ProgressTracker::noop("extract"),
@@ -872,6 +884,7 @@ fn multivolume_zip_7z_and_tarzst_roundtrips() {
             password: Some("split-7z-pw".to_owned()),
             selected_entries: vec![],
             overwrite: true,
+            name_encoding: NameEncoding::Auto,
         },
         0,
         &ProgressTracker::noop("extract"),
@@ -905,6 +918,7 @@ fn multivolume_zip_7z_and_tarzst_roundtrips() {
             password: None,
             selected_entries: vec![],
             overwrite: true,
+            name_encoding: NameEncoding::Auto,
         },
         2,
         &ProgressTracker::noop("extract"),
@@ -992,6 +1006,7 @@ fn sevenz_compression_level_is_applied() {
                 password: None,
                 selected_entries: vec![],
                 overwrite: true,
+                name_encoding: NameEncoding::Auto,
             },
             0,
             &ProgressTracker::noop("extract"),
@@ -1072,6 +1087,7 @@ fn extracted_files_keep_the_mark_of_the_web() {
                 password: None,
                 selected_entries: Vec::new(),
                 overwrite: false,
+                name_encoding: NameEncoding::Auto,
             };
             extract_archive(&opts, 1, &ProgressTracker::new("t", 0, 0, |_| {}), &CancelToken::new()).unwrap();
             out.join("setup.exe")
@@ -1087,5 +1103,90 @@ fn extracted_files_keep_the_mark_of_the_web() {
         let file = extract("web");
         assert_eq!(stream(&file).unwrap(), "[ZoneTransfer]\r\nZoneId=3\r\n", "{name}");
         assert_eq!(fs::read(&file).unwrap(), b"not really a program");
+    }
+}
+
+/// "会議録.txt" and "桜の気持ち.txt" as a computer with Unicode-At-On (Big5-UAO) stored them.
+const UAO_NAMES: [(&[u8], &str); 2] = [
+    (b"\x85\xD1\xC4\xB3\x93\xF7.txt", "会議録.txt"),
+    (b"\x92Q\xC7U\x92n\xAB\xF9\xC7H.txt", "桜の気持ち.txt"),
+];
+
+#[test]
+fn chosen_name_encoding_is_used_everywhere() {
+    let tmp = TempDir::new().unwrap();
+    let archive = tmp.path().join("uao.zip");
+    write_legacy_zip(&archive, &UAO_NAMES.map(|(raw, _)| raw.to_vec()), None);
+
+    let listing = list_archive_with(&archive, None, NameEncoding::Big5Uao).unwrap();
+    assert_eq!(listing.name_encoding, Some(NameEncoding::Big5Uao));
+    let paths: Vec<&str> = listing.entries.iter().map(|e| e.path.as_str()).collect();
+    assert_eq!(paths, UAO_NAMES.map(|(_, name)| name));
+
+    let out = tmp.path().join("out");
+    let opts = ExtractOptions {
+        archive_path: archive.clone(),
+        target: ExtractTarget::Custom(out.clone()),
+        password: None,
+        selected_entries: vec![UAO_NAMES[1].1.to_owned()],
+        overwrite: false,
+        name_encoding: NameEncoding::Big5Uao,
+    };
+    extract_archive(&opts, 1, &ProgressTracker::noop("extract"), &CancelToken::new()).unwrap();
+    assert!(out.join(UAO_NAMES[1].1).is_file());
+    assert!(!out.join(UAO_NAMES[0].1).exists());
+    preview_entry_with(&archive, UAO_NAMES[0].1, None, NameEncoding::Big5Uao).unwrap();
+}
+
+#[test]
+fn copy_with_utf8_names_keeps_everything_else() {
+    let tmp = TempDir::new().unwrap();
+    for (case, password) in [("plain", None), ("secret", Some("pässword"))] {
+        let archive = tmp.path().join(format!("{case}.zip"));
+        write_legacy_zip(&archive, &UAO_NAMES.map(|(raw, _)| raw.to_vec()), password);
+        let before = fs::read(&archive).unwrap();
+        let save = |output: &std::path::Path, encoding| {
+            let tracker = ProgressTracker::noop("copy");
+            save_with_utf8_names(&archive, output, encoding, &tracker, &CancelToken::new())
+        };
+
+        // The archive itself is never the target.
+        assert!(save(&archive, NameEncoding::Big5Uao).is_err());
+
+        let copy = tmp.path().join(format!("{case} copy.zip"));
+        #[cfg(windows)]
+        fs::write(format!("{}:Zone.Identifier", archive.display()), "[ZoneTransfer]\r\nZoneId=3\r\n").unwrap();
+        // No password is needed: the encrypted data is copied as it is.
+        save(&copy, NameEncoding::Big5Uao).unwrap();
+        #[cfg(windows)]
+        assert!(
+            fs::read_to_string(format!("{}:Zone.Identifier", copy.display())).unwrap().contains("ZoneId=3"),
+            "the copy must not lose the Mark of the Web"
+        );
+        assert_eq!(fs::read(&archive).unwrap(), before);
+
+        // Other tools need the UTF-8 mark, so look at the file and not only at our own reading.
+        let mut zip = zip::ZipArchive::new(fs::File::open(&copy).unwrap()).unwrap();
+        for (i, (_, name)) in UAO_NAMES.iter().enumerate() {
+            let entry = zip.by_index_raw(i).unwrap();
+            assert_eq!(entry.name_raw(), name.as_bytes());
+        }
+        let listing = list_archive(&copy, password).unwrap();
+        assert_eq!(listing.name_encoding, None, "every name is marked");
+
+        let out = tmp.path().join(format!("{case} out"));
+        let opts = ExtractOptions {
+            archive_path: copy,
+            target: ExtractTarget::Custom(out.clone()),
+            password: password.map(str::to_owned),
+            selected_entries: Vec::new(),
+            overwrite: false,
+            name_encoding: NameEncoding::Auto,
+        };
+        extract_archive(&opts, 1, &ProgressTracker::noop("extract"), &CancelToken::new()).unwrap();
+        for (raw, name) in UAO_NAMES {
+            let text = fs::read_to_string(out.join(name)).unwrap();
+            assert_eq!(text, format!("content of {}", raw.len()));
+        }
     }
 }

@@ -4,8 +4,8 @@ mod updater;
 use context_menu::ContextMenuStatus;
 use updater::UpdateInfo;
 use rustyrar_core::{
-    ArchiveListing, CancelToken, CreateOptions, ExtractOptions, ExtractTarget, OperationSummary,
-    PreviewContent, ProgressEvent, ProgressTracker, RustyRarError, TestSummary, create_archive,
+    ArchiveListing, CancelToken, CreateOptions, ExtractOptions, ExtractTarget, NameEncoding,
+    OperationSummary, PreviewContent, ProgressEvent, ProgressTracker, RustyRarError, TestSummary, create_archive,
     extract_archive, list_archive, preview_entry, test_archive,
 };
 use serde::Serialize;
@@ -367,6 +367,7 @@ async fn prepare_drag_out_cmd(
             password,
             selected_entries: entries.clone(),
             overwrite: true,
+            name_encoding: NameEncoding::Auto,
         };
         let tracker = ProgressTracker::noop("drag-extract");
         let cancel = CancelToken::new();

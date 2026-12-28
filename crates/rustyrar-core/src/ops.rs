@@ -1,10 +1,10 @@
 use std::path::{Path, PathBuf};
 
 use crate::detect::{archive_folder_stem, detect_format};
-use crate::formats::{rar_fmt, sevenz_fmt, tar_fmt, zip_fmt, zstd_fmt};
+use crate::formats::{rar_fmt, sevenz_fmt, tar_fmt, zip_fmt, zip_utf8, zstd_fmt};
 use crate::model::{
-    ArchiveFormat, ArchiveListing, CreateOptions, ExtractOptions, ExtractTarget, OperationSummary,
-    PreviewContent, TestSummary,
+    ArchiveFormat, ArchiveListing, CreateOptions, ExtractOptions, ExtractTarget, NameEncoding,
+    OperationSummary, PreviewContent, TestSummary,
 };
 use crate::progress::{CancelToken, ProgressTracker};
 use crate::volume::resolve_volume_set;
@@ -16,9 +16,18 @@ pub fn list_archive(
     archive_path: &Path,
     password: Option<&str>,
 ) -> Result<ArchiveListing, RustyRarError> {
+    list_archive_with(archive_path, password, NameEncoding::Auto)
+}
+
+/// Like [`list_archive`], with a chosen encoding for ZIP names that are not marked as UTF-8.
+pub fn list_archive_with(
+    archive_path: &Path,
+    password: Option<&str>,
+    encoding: NameEncoding,
+) -> Result<ArchiveListing, RustyRarError> {
     let format = detect_format(archive_path)?;
     match format {
-        ArchiveFormat::Zip => zip_fmt::list_zip(archive_path, password),
+        ArchiveFormat::Zip => zip_fmt::list_zip(archive_path, password, encoding),
         ArchiveFormat::SevenZ => sevenz_fmt::list_7z(archive_path, password),
         ArchiveFormat::Rar => rar_fmt::list_rar(archive_path, password),
         ArchiveFormat::Tar | ArchiveFormat::TarGz | ArchiveFormat::TarZst | ArchiveFormat::Gz => {
@@ -87,6 +96,7 @@ pub fn extract_archive(
             pw,
             &opts.selected_entries,
             opts.overwrite,
+            opts.name_encoding,
             &mark,
             threads,
             tracker,
@@ -203,6 +213,25 @@ pub fn create_archive(
     cancelled_or(result, cancel)
 }
 
+/// Save a copy of a ZIP archive with every entry name stored as UTF-8. The data is not recompressed.
+pub fn save_with_utf8_names(
+    archive_path: &Path,
+    output: &Path,
+    encoding: NameEncoding,
+    tracker: &ProgressTracker,
+    cancel: &CancelToken,
+) -> Result<OperationSummary, RustyRarError> {
+    let format = detect_format(archive_path)?;
+    if format != ArchiveFormat::Zip {
+        return Err(RustyRarError::UnsupportedFormat(format!(
+            "changing the names of {} archives is not supported",
+            format.label()
+        )));
+    }
+    let result = zip_utf8::save_zip_with_utf8_names(archive_path, output, encoding, tracker, cancel);
+    cancelled_or(result, cancel)
+}
+
 /// Verify archive readability, path safety, and decompression checksums without writing files.
 pub fn test_archive(
     archive_path: &Path,
@@ -230,10 +259,20 @@ pub fn preview_entry(
     entry_path: &str,
     password: Option<&str>,
 ) -> Result<PreviewContent, RustyRarError> {
+    preview_entry_with(archive_path, entry_path, password, NameEncoding::Auto)
+}
+
+/// Like [`preview_entry`], for a path from a listing made with a chosen name encoding.
+pub fn preview_entry_with(
+    archive_path: &Path,
+    entry_path: &str,
+    password: Option<&str>,
+    encoding: NameEncoding,
+) -> Result<PreviewContent, RustyRarError> {
     let format = detect_format(archive_path)?;
     let pw = password.filter(|s| !s.is_empty());
     match format {
-        ArchiveFormat::Zip => zip_fmt::preview_zip(archive_path, entry_path, pw),
+        ArchiveFormat::Zip => zip_fmt::preview_zip(archive_path, entry_path, pw, encoding),
         ArchiveFormat::SevenZ => sevenz_fmt::preview_7z(archive_path, entry_path, pw),
         ArchiveFormat::Rar => rar_fmt::preview_rar(archive_path, entry_path, pw),
         ArchiveFormat::Tar | ArchiveFormat::TarGz | ArchiveFormat::TarZst | ArchiveFormat::Gz => {
@@ -261,6 +300,7 @@ mod zip_bomb_tests {
             entry_count: 1,
             folder_count: 0,
             has_encrypted_entries: false,
+            name_encoding: None,
             entries: Vec::new(),
         }
     }

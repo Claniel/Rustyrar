@@ -3,6 +3,7 @@ pub mod sevenz_fmt;
 pub mod tar_fmt;
 pub mod zip_fmt;
 mod zip_names;
+pub mod zip_utf8;
 pub mod zstd_fmt;
 
 use std::collections::HashSet;
@@ -252,6 +253,7 @@ pub fn build_listing_from_volumes(
         entry_count,
         folder_count,
         has_encrypted_entries,
+        name_encoding: None,
         entries,
     })
 }

@@ -13,11 +13,11 @@ use thiserror::Error;
 pub use detect::{archive_folder_stem, detect_by_extension, detect_format};
 pub use model::{
     ArchiveEntry, ArchiveFormat, ArchiveListing, CompressionLevel, CreateOptions, ExtractOptions,
-    ExtractTarget, OperationSummary, PreviewContent, TestSummary,
+    ExtractTarget, NameEncoding, OperationSummary, PreviewContent, TestSummary,
 };
 pub use ops::{
-    create_archive, extract_archive, list_archive, preview_entry, resolve_extract_destination,
-    test_archive, zip_bomb_ratio,
+    create_archive, extract_archive, list_archive, list_archive_with, preview_entry,
+    preview_entry_with, resolve_extract_destination, save_with_utf8_names, test_archive, zip_bomb_ratio,
 };
 pub use progress::{CancelToken, ProgressEvent, ProgressTracker};
 pub use security::{

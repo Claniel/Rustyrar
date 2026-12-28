@@ -26,12 +26,17 @@ impl ZoneMark {
     /// leaves no unmarked file behind.
     pub fn create_file(&self, path: &Path) -> io::Result<File> {
         let file = File::create(path)?;
+        self.apply(path);
+        Ok(file)
+    }
+
+    /// Puts the mark on an existing file.
+    pub fn apply(&self, path: &Path) {
         if let Some(zone) = self.zone {
             // FAT and some network drives have no alternate data streams. The file is still
-            // extracted there, as Windows Explorer does.
+            // written there, as Windows Explorer does.
             let _ = write_zone(path, zone);
         }
-        Ok(file)
     }
 }
 

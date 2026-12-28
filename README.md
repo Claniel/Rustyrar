@@ -93,6 +93,8 @@ rustyrar.exe create backup.zip .\folder --level maximum --password "secret"
 rustyrar.exe extract bundle.7z --to-folder
 rustyrar.exe extract bundle.rar --here
 rustyrar.exe test bundle.zip
+rustyrar.exe list old.zip --encoding shift-jis
+rustyrar.exe utf8-names old.zip new.zip
 ```
 
 ## Workspace Layout
