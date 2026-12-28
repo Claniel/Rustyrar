@@ -58,6 +58,10 @@ export async function startCreate(options: CreateOptions): Promise<number> {
   return invoke<number>("start_create_cmd", { options });
 }
 
+export async function startAddEntries(archivePath: string, inputs: string[]): Promise<number> {
+  return invoke<number>("start_add_cmd", { archivePath, inputs });
+}
+
 export async function startTest(archivePath: string, password?: string | null): Promise<number> {
   return invoke<number>("start_test_cmd", {
     archivePath,

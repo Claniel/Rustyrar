@@ -1,8 +1,9 @@
 use rustyrar_core::{
     ArchiveFormat, CancelToken, CompressionLevel, CreateOptions, ExtractOptions, ExtractTarget,
     NameEncoding, PreviewContent, ProgressTracker, RustyRarError, VolumeKind, archive_folder_stem,
-    create_archive, extract_archive, list_archive, list_archive_with, preview_entry,
-    preview_entry_with, resolve_volume_set, save_with_utf8_names, test_archive,
+    add_entries_to_archive, create_archive, extract_archive, list_archive, list_archive_with,
+    preview_entry, preview_entry_with, resolve_volume_set, save_with_utf8_names, test_archive,
+
 };
 use std::fs;
 use std::io::Write;
@@ -81,6 +82,67 @@ fn zip_roundtrip_and_preview() {
     let test_res = test_archive(&archive_path, None, &ProgressTracker::noop("test"), &cancel).unwrap();
     assert!(test_res.ok);
     assert_eq!(test_res.files_tested, 3);
+}
+
+#[test]
+fn add_entries_appends_files_to_existing_zip() {
+    let tmp = TempDir::new().unwrap();
+    let inputs = seed_sample_tree(tmp.path());
+    let archive_path = tmp.path().join("bundle.zip");
+
+    create_archive(
+        &CreateOptions {
+            inputs,
+            output_path: archive_path.clone(),
+            format: ArchiveFormat::Zip,
+            level: CompressionLevel::Normal,
+            password: None,
+            threads: 4,
+            volume_size: None,
+        },
+        &ProgressTracker::noop("create"),
+        &CancelToken::new(),
+    )
+    .unwrap();
+
+    fs::write(tmp.path().join("extra.txt"), "added later\n").unwrap();
+    let summary = add_entries_to_archive(
+        &archive_path,
+        &[tmp.path().join("extra.txt")],
+        CompressionLevel::Normal,
+        &ProgressTracker::noop("add"),
+        &CancelToken::new(),
+    )
+    .unwrap();
+    assert_eq!(summary.output_path, archive_path);
+
+    let listing = list_archive(&archive_path, None).unwrap();
+    let names: Vec<&str> = listing.entries.iter().map(|e| e.path.as_str()).collect();
+    assert!(names.contains(&"extra.txt"));
+    assert!(names.contains(&"project/src/main.rs"));
+    let files = listing.entries.iter().filter(|e| !e.is_dir).count();
+    assert_eq!(files, 4);
+
+    let out_dir = tmp.path().join("extracted-after-add");
+    extract_archive(
+        &ExtractOptions {
+            archive_path: archive_path.clone(),
+            target: ExtractTarget::Custom(out_dir.clone()),
+            password: None,
+            selected_entries: vec![],
+            overwrite: true,
+            name_encoding: NameEncoding::Auto,
+        },
+        0,
+        &ProgressTracker::noop("extract"),
+        &CancelToken::new(),
+    )
+    .unwrap();
+    assert_eq!(
+        fs::read_to_string(out_dir.join("extra.txt")).unwrap(),
+        "added later\n"
+    );
+    assert!(out_dir.join("project/src/main.rs").exists());
 }
 
 #[test]

@@ -3,8 +3,8 @@ use std::path::{Path, PathBuf};
 use crate::detect::{archive_folder_stem, detect_format};
 use crate::formats::{rar_fmt, sevenz_fmt, tar_fmt, zip_fmt, zip_utf8, zstd_fmt};
 use crate::model::{
-    ArchiveFormat, ArchiveListing, CreateOptions, ExtractOptions, ExtractTarget, NameEncoding,
-    OperationSummary, PreviewContent, TestSummary,
+    ArchiveFormat, ArchiveListing, CompressionLevel, CreateOptions, ExtractOptions, ExtractTarget,
+    NameEncoding, OperationSummary, PreviewContent, TestSummary,
 };
 use crate::progress::{CancelToken, ProgressTracker};
 use crate::volume::resolve_volume_set;
@@ -235,6 +235,121 @@ pub fn save_with_utf8_names(
     }
     let result = zip_utf8::save_zip_with_utf8_names(archive_path, output, encoding, overwrite, tracker, cancel);
     cancelled_or(result, cancel)
+}
+
+/// Add files/folders to an existing ZIP or 7Z archive (WinRAR-style "add to archive").
+///
+/// RAR is extract-only and the tar/zst family has no safe append path, so only `.zip` and `.7z`
+/// are accepted. The archive is rebuilt into a temporary file (existing entries are extracted to
+/// a staging dir, then re-compressed together with the new inputs) and swapped over the original
+/// only on success; on any error or cancellation the original is left untouched.
+pub fn add_entries_to_archive(
+    archive_path: &Path,
+    inputs: &[PathBuf],
+    level: CompressionLevel,
+    tracker: &ProgressTracker,
+    cancel: &CancelToken,
+) -> Result<OperationSummary, RustyRarError> {
+    cancel.check()?;
+    let format = detect_format(archive_path)?;
+    if !matches!(format, ArchiveFormat::Zip | ArchiveFormat::SevenZ) {
+        return Err(RustyRarError::UnsupportedFormat(format!(
+            "adding entries is only supported for ZIP and 7Z ({} archives cannot be modified)",
+            format.label()
+        )));
+    }
+
+    let listing = list_archive(archive_path, None)?;
+    if listing.has_encrypted_entries {
+        return Err(RustyRarError::InvalidInput(
+            "cannot add entries to an encrypted archive".to_owned(),
+        ));
+    }
+    if listing.volume_count > 1 {
+        return Err(RustyRarError::UnsupportedFormat(
+            "cannot add entries to a split (multi-volume) archive".to_owned(),
+        ));
+    }
+
+    let staging = tempfile::Builder::new()
+        .prefix("rustyrar-add-")
+        .tempdir()
+        .map_err(|e| RustyRarError::Other(format!("failed to create staging dir: {e}")))?;
+    let extract_opts = ExtractOptions {
+        archive_path: archive_path.to_path_buf(),
+        target: ExtractTarget::Custom(staging.path().to_path_buf()),
+        password: None,
+        selected_entries: Vec::new(),
+        overwrite: true,
+        name_encoding: NameEncoding::Utf8,
+    };
+    extract_archive(
+        &extract_opts,
+        0,
+        &ProgressTracker::noop("add-stage"),
+        &CancelToken::new(),
+    )?;
+
+    let mut rebuild_inputs: Vec<PathBuf> = Vec::new();
+    for entry in std::fs::read_dir(staging.path())? {
+        rebuild_inputs.push(entry?.path());
+    }
+    rebuild_inputs.extend(inputs.iter().cloned());
+
+    let parent = archive_path
+        .parent()
+        .filter(|p| !p.as_os_str().is_empty())
+        .unwrap_or_else(|| Path::new("."));
+    let stem = archive_path
+        .file_name()
+        .and_then(|s| s.to_str())
+        .unwrap_or("archive");
+    let tmp_out = parent.join(format!(".{stem}.rustyrar-tmp-{}", std::process::id()));
+
+    let result = match format {
+        ArchiveFormat::Zip => zip_fmt::create_zip(
+            &rebuild_inputs,
+            &tmp_out,
+            level,
+            None,
+            0,
+            None,
+            tracker,
+            cancel,
+        ),
+        ArchiveFormat::SevenZ => sevenz_fmt::create_7z(
+            &rebuild_inputs,
+            &tmp_out,
+            level,
+            None,
+            None,
+            tracker,
+            cancel,
+        ),
+        _ => Err(RustyRarError::UnsupportedFormat(
+            "unreachable format in add_entries_to_archive".to_owned(),
+        )),
+    };
+
+    match result {
+        Ok(summary) => {
+            std::fs::rename(&tmp_out, archive_path)?;
+            Ok(OperationSummary {
+                output_path: archive_path.to_path_buf(),
+                format: summary.format,
+                files_processed: summary.files_processed,
+                bytes_processed: summary.bytes_processed,
+                elapsed_ms: summary.elapsed_ms,
+                average_speed_mb_s: summary.average_speed_mb_s,
+                volume_count: 1,
+                unmarked_files: 0,
+            })
+        }
+        Err(err) => {
+            let _ = std::fs::remove_file(&tmp_out);
+            Err(err)
+        }
+    }
 }
 
 /// Verify archive readability, path safety, and decompression checksums without writing files.

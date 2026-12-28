@@ -16,8 +16,9 @@ pub use model::{
     ExtractTarget, NameEncoding, OperationSummary, PreviewContent, TestSummary,
 };
 pub use ops::{
-    create_archive, extract_archive, list_archive, list_archive_with, preview_entry,
-    preview_entry_with, resolve_extract_destination, save_with_utf8_names, test_archive, zip_bomb_ratio,
+    add_entries_to_archive, create_archive, extract_archive, list_archive, list_archive_with,
+    preview_entry, preview_entry_with, resolve_extract_destination, save_with_utf8_names,
+    test_archive, zip_bomb_ratio,
 };
 pub use progress::{CancelToken, ProgressEvent, ProgressTracker};
 pub use security::{

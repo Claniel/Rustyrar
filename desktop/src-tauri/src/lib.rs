@@ -4,9 +4,10 @@ mod updater;
 use context_menu::ContextMenuStatus;
 use updater::UpdateInfo;
 use rustyrar_core::{
-    ArchiveListing, CancelToken, CreateOptions, ExtractOptions, ExtractTarget, NameEncoding,
-    OperationSummary, PreviewContent, ProgressEvent, ProgressTracker, RustyRarError, TestSummary, create_archive,
-    extract_archive, list_archive, preview_entry, test_archive,
+    ArchiveListing, CancelToken, CompressionLevel, CreateOptions, ExtractOptions, ExtractTarget,
+    NameEncoding, OperationSummary, PreviewContent, ProgressEvent, ProgressTracker, RustyRarError,
+    TestSummary, add_entries_to_archive, create_archive, extract_archive, list_archive, preview_entry,
+    test_archive,
 };
 use serde::Serialize;
 use std::collections::HashMap;
@@ -222,6 +223,54 @@ fn start_create_cmd(
     let app_clone = app.clone();
     tauri::async_runtime::spawn_blocking(move || {
         let result = create_archive(&options, &tracker, &cancel);
+        finish_job(&app_clone, job_id, result.map(|s| (Some(s), None)));
+    });
+
+    Ok(job_id)
+}
+
+#[tauri::command]
+fn start_add_cmd(
+    app: AppHandle,
+    state: State<'_, AppState>,
+    archive_path: String,
+    inputs: Vec<String>,
+) -> Result<u64, CommandError> {
+    if inputs.is_empty() {
+        return Err(CommandError {
+            code: "invalid_input".to_owned(),
+            message: "at least one file or folder is required".to_owned(),
+        });
+    }
+    let job_id = state.next_job_id.fetch_add(1, Ordering::SeqCst) + 1;
+    let cancel = CancelToken::new();
+    let app_ev = app.clone();
+    let tracker = Arc::new(ProgressTracker::new("add", 0, 0, move |progress| {
+        let _ = app_ev.emit(
+            "rustyrar://progress",
+            JobProgressPayload { job_id, progress },
+        );
+    }));
+    if let Ok(mut jobs) = state.active_jobs.lock() {
+        jobs.insert(
+            job_id,
+            ActiveJob {
+                cancel: cancel.clone(),
+                tracker: Arc::clone(&tracker),
+            },
+        );
+    }
+
+    let app_clone = app.clone();
+    let inputs_owned: Vec<PathBuf> = inputs.into_iter().map(PathBuf::from).collect();
+    tauri::async_runtime::spawn_blocking(move || {
+        let result = add_entries_to_archive(
+            Path::new(&archive_path),
+            &inputs_owned,
+            CompressionLevel::Normal,
+            &tracker,
+            &cancel,
+        );
         finish_job(&app_clone, job_id, result.map(|s| (Some(s), None)));
     });
 
@@ -682,6 +731,7 @@ pub fn run_with_action(
             preview_entry_cmd,
             start_extract_cmd,
             start_create_cmd,
+            start_add_cmd,
             start_test_cmd,
             cancel_job_cmd,
             set_job_paused_cmd,
