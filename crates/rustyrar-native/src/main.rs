@@ -2945,6 +2945,7 @@ impl RustyRarApp {
         let fill = ctx.style().visuals.panel_fill;
         // A narrow window has no room for the details panel.
         let wide = ctx.screen_rect().width() >= 900.0;
+        let has_listing = self.listing.is_some();
         let mut action: Option<Action> = None;
         mica::resize_edges(ctx);
 
@@ -2953,6 +2954,16 @@ impl RustyRarApp {
             .frame(Frame::none().fill(fill))
             .show_separator_line(false)
             .show(ctx, |ui| self.draw_title_bar(ui, &p));
+
+        egui::TopBottomPanel::top("menu_bar")
+            .exact_height(26.0)
+            .frame(Frame::none().fill(fill).inner_margin(Margin { left: 6.0, right: 6.0, top: 2.0, bottom: 2.0 }))
+            .show_separator_line(false)
+            .show(ctx, |ui| {
+                if let Some(a) = self.draw_menu_bar(ui, &p, busy, wide, has_listing) {
+                    action = Some(a);
+                }
+            });
 
         egui::TopBottomPanel::top("toolbar")
             .exact_height(46.0)
@@ -3410,6 +3421,82 @@ impl RustyRarApp {
             mica::text_in(ui, inner, hint, FontId::proportional(13.0), p.sub, Align2::LEFT_CENTER);
         }
         mica::caption_buttons(ui, p, lang, mica::MAIN_CAPTION);
+    }
+
+    fn draw_menu_bar(&mut self, ui: &mut egui::Ui, p: &Palette, busy: bool, wide: bool, has_listing: bool) -> Option<Action> {
+        let lang = self.language;
+        let ready = has_listing && !busy;
+        let mut action = None;
+        egui::menu::bar(ui, |ui| {
+            ui.menu_button(i18n::tr(lang, "File"), |ui| {
+                if ui.button(i18n::tr(lang, "Open...")).clicked() { action = Some(Action::Open); ui.close_menu(); }
+                if ui.button(i18n::tr(lang, "Add to Archive...")).clicked() { action = Some(Action::Add); ui.close_menu(); }
+                ui.separator();
+                if ui.add_enabled(ready, egui::Button::new(i18n::tr(lang, "Extract To..."))).clicked() {
+                    action = Some(Action::ExtractTo); ui.close_menu();
+                }
+                if ui.add_enabled(ready, egui::Button::new(i18n::tr(lang, "Test Archive"))).clicked() {
+                    action = Some(Action::Test); ui.close_menu();
+                }
+                ui.separator();
+                if ui.button(i18n::tr(lang, "Exit")).clicked() {
+                    ui.ctx().send_viewport_cmd(egui::ViewportCommand::Close);
+                    ui.close_menu();
+                }
+            });
+            ui.menu_button(i18n::tr(lang, "Commands"), |ui| {
+                if ui.add_enabled(ready, egui::Button::new(i18n::tr(lang, "Extract Here"))).clicked() {
+                    action = Some(Action::ExtractHere); ui.close_menu();
+                }
+                if ui.add_enabled(ready, egui::Button::new(i18n::tr(lang, "Extract to Folder"))).clicked() {
+                    action = Some(Action::ExtractFolder); ui.close_menu();
+                }
+                if ui.add_enabled(ready, egui::Button::new(i18n::tr(lang, "Smart Extract"))).clicked() {
+                    action = Some(Action::Smart); ui.close_menu();
+                }
+                ui.separator();
+                if ui.add_enabled(ready, egui::Button::new(i18n::tr(lang, "Clear Current View"))).clicked() {
+                    action = Some(Action::ClearView); ui.close_menu();
+                }
+            });
+            ui.menu_button(i18n::tr(lang, "Tools"), |ui| {
+                if ui.add_enabled(has_listing, egui::Button::new(i18n::tr(lang, "Find"))).clicked() {
+                    action = Some(Action::Find); ui.close_menu();
+                }
+                if ui.add_enabled(has_listing, egui::Button::new(i18n::tr(lang, "Info"))).clicked() {
+                    action = Some(Action::Info); ui.close_menu();
+                }
+                ui.separator();
+                if ui.add_enabled(ready, egui::Button::new(i18n::tr(lang, "Save UTF-8 Copy"))).clicked() {
+                    action = Some(Action::SaveUtf8Copy); ui.close_menu();
+                }
+            });
+            ui.menu_button(i18n::tr(lang, "Options"), |ui| {
+                ui.menu_button(i18n::tr(lang, "Theme"), |ui| {
+                    for (theme, label) in ThemeMode::ALL {
+                        if ui.selectable_label(self.theme == theme, i18n::tr(lang, label)).clicked() {
+                            self.set_theme(theme);
+                            ui.close_menu();
+                        }
+                    }
+                });
+                ui.separator();
+                if ui.button(i18n::tr(lang, "Settings")).clicked() {
+                    action = Some(Action::Settings); ui.close_menu();
+                }
+                ui.separator();
+                if ui.button(i18n::tr(lang, "GitHub Repository")).clicked() {
+                    ui.ctx().open_url(egui::OpenUrl::new_tab(GITHUB_URL));
+                    ui.close_menu();
+                }
+            });
+            ui.menu_button(i18n::tr(lang, "Help"), |ui| {
+                let about = i18n::trf(lang, "RustyRAR v{} by Sujalx7", &[APP_VERSION]);
+                ui.label(RichText::new(about).small().color(p.sub));
+            });
+        });
+        let _ = (busy, wide);
+        action
     }
 
     fn draw_toolbar(&mut self, ui: &mut egui::Ui, p: &Palette, busy: bool, wide: bool) -> Option<Action> {
