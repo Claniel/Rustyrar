@@ -118,6 +118,7 @@ impl Backdrop {
             Ok(RawWindowHandle::Win32(h)) => h.hwnd.get(),
             _ => 0,
         };
+        install_frame_handler(hwnd);
         let mut backdrop = Self::apply(hwnd, dark);
         // Windows draws a pale frame around the window after a file or folder
         // dialog opens and closes. The app draws its own edge, so that frame is off.
@@ -187,6 +188,7 @@ impl Backdrop {
         {
             return Self { hwnd, active };
         }
+        install_frame_handler(hwnd);
         // SAFETY: both windows belong to this process.
         unsafe { SetWindowLongPtrW(hwnd, OWNER, self.hwnd) };
         let child = if self.active {
@@ -284,6 +286,48 @@ struct MonitorInfo {
     rc_monitor: WinRect,
     rc_work: WinRect,
     dw_flags: u32,
+}
+
+/// Windows can paint a classic caption during activation, before egui draws its next frame.
+#[cfg(windows)]
+fn install_frame_handler(hwnd: isize) {
+    use windows_sys::Win32::{
+        Foundation::{HWND, LPARAM, LRESULT, WPARAM},
+        UI::{
+            Shell::{DefSubclassProc, RemoveWindowSubclass, SetWindowSubclass},
+            WindowsAndMessaging::{IsIconic, WM_NCACTIVATE, WM_NCDESTROY},
+        },
+    };
+
+    unsafe extern "system" fn frame_proc(
+        hwnd: HWND,
+        msg: u32,
+        wparam: WPARAM,
+        lparam: LPARAM,
+        id: usize,
+        _data: usize,
+    ) -> LRESULT {
+        // SAFETY: comctl32 supplies the live window and subclass ID on its UI thread.
+        unsafe {
+            if msg == WM_NCDESTROY {
+                RemoveWindowSubclass(hwnd, Some(frame_proc), id);
+            }
+            // winit needs WM_NCACTIVATE for focus. -1 tells DefWindowProc to skip
+            // only the non-client repaint. Leave minimized windows to Windows.
+            let lparam = if msg == WM_NCACTIVATE && IsIconic(hwnd) == 0 {
+                -1
+            } else {
+                lparam
+            };
+            DefSubclassProc(hwnd, msg, wparam, lparam)
+        }
+    }
+
+    if hwnd != 0 {
+        // SAFETY: called on the window's UI thread. Reusing the same callback and
+        // ID updates the existing subclass if the theme changes.
+        unsafe { SetWindowSubclass(hwnd as HWND, Some(frame_proc), 1, 0) };
+    }
 }
 
 /// Removes the caption and border so the drawn surface and the pointer share
@@ -964,4 +1008,71 @@ pub fn text_field(
         ui.painter().rect_filled(line, Rounding::same(1.0), ACCENT);
     }
     resp
+}
+
+#[cfg(all(windows, test))]
+#[test]
+fn frame_handler_forwards_focus_and_clicks_without_caption_repaint() {
+    use std::ptr::{null, null_mut};
+    use windows_sys::Win32::{
+        Foundation::{HWND, LPARAM, LRESULT, WPARAM},
+        UI::{
+            Shell::{DefSubclassProc, SetWindowSubclass},
+            WindowsAndMessaging::{
+                CreateWindowExW, DestroyWindow, HWND_MESSAGE, SendMessageW, WM_LBUTTONDOWN,
+                WM_LBUTTONUP, WM_NCACTIVATE,
+            },
+        },
+    };
+
+    // Use distinct replies so returning TRUE, FALSE or wParam without forwarding fails.
+    const ACTIVATED: LRESULT = 0xA1;
+    const DEACTIVATED: LRESULT = 0xA0;
+
+    // Stand in for winit and report the parameters that reach its window procedure.
+    unsafe extern "system" fn observe(
+        hwnd: HWND,
+        msg: u32,
+        wparam: WPARAM,
+        lparam: LPARAM,
+        _id: usize,
+        _data: usize,
+    ) -> LRESULT {
+        match (msg, wparam, lparam) {
+            (WM_NCACTIVATE, 1, -1) => ACTIVATED,
+            (WM_NCACTIVATE, 0, -1) => DEACTIVATED,
+            (WM_NCACTIVATE, _, _) => -1,
+            (WM_LBUTTONDOWN, 1, _) | (WM_LBUTTONUP, 0, _) => lparam,
+            // SAFETY: forward all other messages unchanged down the subclass chain.
+            _ => unsafe { DefSubclassProc(hwnd, msg, wparam, lparam) },
+        }
+    }
+
+    // SAFETY: this thread creates, uses and destroys a private message-only window.
+    unsafe {
+        let hwnd = CreateWindowExW(
+            0,
+            windows_sys::w!("STATIC"),
+            null(),
+            0,
+            0,
+            0,
+            0,
+            0,
+            HWND_MESSAGE,
+            null_mut(),
+            null_mut(),
+            null(),
+        );
+        assert!(!hwnd.is_null());
+        assert_ne!(SetWindowSubclass(hwnd, Some(observe), 1, 0), 0);
+        install_frame_handler(hwnd as isize);
+        let active = SendMessageW(hwnd, WM_NCACTIVATE, 1, 0);
+        let inactive = SendMessageW(hwnd, WM_NCACTIVATE, 0, 0);
+        let down = SendMessageW(hwnd, WM_LBUTTONDOWN, 1, 0x0020_0010);
+        let up = SendMessageW(hwnd, WM_LBUTTONUP, 0, 0x0020_0011);
+        DestroyWindow(hwnd);
+        assert_eq!((active, inactive), (ACTIVATED, DEACTIVATED));
+        assert_eq!((down, up), (0x0020_0010, 0x0020_0011));
+    }
 }
