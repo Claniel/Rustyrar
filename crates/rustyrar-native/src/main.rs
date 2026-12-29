@@ -475,6 +475,10 @@ enum OpResult {
 struct SharedState {
     busy: bool,
     status: String,
+    /// Name shown on the progress window for the archive being processed.
+    archive_name: String,
+    /// Destination shown on the progress window (extract target / output folder).
+    target_name: String,
     current_file: String,
     progress_pct: f32,
     files_done: u64,
@@ -642,6 +646,9 @@ struct RustyRarApp {
 
     // Create archive modal
     show_create: bool,
+    create_output: String,
+    create_delete_source: bool,
+    create_overwrite: bool,
     create_inputs: Vec<PathBuf>,
     create_format: ArchiveFormat,
     create_level: CompressionLevel,
@@ -649,6 +656,13 @@ struct RustyRarApp {
     create_show_password: bool,
     create_split_preset: SplitPreset,
     create_split_custom: String,
+
+    // Extract dialog modal
+    show_extract: bool,
+    extract_archive: Option<PathBuf>,
+    extract_dest: String,
+    extract_overwrite: bool,
+    extract_new_folder: bool,
 
     // Settings modal
     show_settings: bool,
@@ -739,6 +753,9 @@ impl RustyRarApp {
             preview_rx: None,
             preview_texture: None,
             show_create: false,
+            create_output: String::new(),
+            create_delete_source: false,
+            create_overwrite: true,
             create_inputs: Vec::new(),
             create_format: ArchiveFormat::Zip,
             create_level: CompressionLevel::Normal,
@@ -746,6 +763,12 @@ impl RustyRarApp {
             create_show_password: false,
             create_split_preset: SplitPreset::None,
             create_split_custom: String::new(),
+            show_extract: false,
+            extract_archive: None,
+            extract_dest: String::new(),
+            extract_overwrite: true,
+            extract_new_folder: false,
+
             show_settings: false,
             settings_error: None,
             rar_exe_path: saved_rar,
@@ -763,6 +786,8 @@ impl RustyRarApp {
             shared: Arc::new(Mutex::new(SharedState {
                 busy: false,
                 status: String::new(),
+                archive_name: String::new(),
+                target_name: String::new(),
                 current_file: String::new(),
                 progress_pct: 0.0,
                 files_done: 0,
@@ -926,6 +951,8 @@ impl RustyRarApp {
             s.eta_ms = None;
             s.elapsed_ms = 0;
             s.current_file.clear();
+            s.archive_name = name.clone();
+            s.target_name.clear();
             s.status = i18n::trf(self.language, "Reading {}...", &[&name]);
         }
         let password = (!self.archive_password.is_empty()).then(|| self.archive_password.clone());
@@ -1314,6 +1341,8 @@ impl RustyRarApp {
             s.elapsed_ms = 0;
             s.current_file.clear();
             let name = archive_path.file_name().unwrap_or_default().to_string_lossy().into_owned();
+            s.archive_name = name.clone();
+            s.target_name = rustyrar_core::resolve_extract_destination(&archive_path, &target).display().to_string();
             s.status = i18n::trf(lang, "Extracting {}...", &[&name]);
         }
         thread::spawn(move || {
@@ -1761,6 +1790,8 @@ impl RustyRarApp {
             s.elapsed_ms = 0;
             s.current_file.clear();
             let name = output_path.file_name().unwrap_or_default().to_string_lossy().into_owned();
+            s.archive_name = name.clone();
+            s.target_name = output_path.parent().map(|p| p.display().to_string()).unwrap_or_default();
             s.status = i18n::trf(lang, "Creating {}...", &[&name]);
         }
         thread::spawn(move || {
@@ -1894,6 +1925,9 @@ impl RustyRarApp {
             s.eta_ms = None;
             s.elapsed_ms = 0;
             s.current_file.clear();
+            let name = archive_path.file_name().unwrap_or_default().to_string_lossy().into_owned();
+            s.archive_name = name;
+            s.target_name.clear();
             s.status = i18n::tr(lang, "Testing archive integrity...").to_owned();
         }
         thread::spawn(move || {
@@ -2405,9 +2439,14 @@ impl RustyRarApp {
                 self.start_extract(a, ExtractTarget::ToFolder, self.selection_for_extract(), true);
             }
             (Action::ExtractTo, Some(a)) => {
-                if let Some(dir) = dialogs::pick_folder_dialog(lang, "Select Extract Folder") {
-                    self.start_extract(a, ExtractTarget::Custom(dir), self.selection_for_extract(), true);
-                }
+                self.extract_dest = a
+                    .parent()
+                    .map(|p| p.display().to_string())
+                    .unwrap_or_default();
+                self.extract_overwrite = true;
+                self.extract_new_folder = false;
+                self.extract_archive = Some(a);
+                self.show_extract = true;
             }
             (Action::Smart, Some(a)) => {
                 if let Some(target) = self.listing.as_ref().map(Self::smart_extract_target) {
@@ -3050,6 +3089,9 @@ impl RustyRarApp {
         if self.show_create {
             self.create_dialog(ctx, &p, busy);
         }
+        if self.show_extract {
+            self.extract_dialog(ctx, &p, busy);
+        }
         if self.show_settings {
             self.settings_dialog(ctx, &p);
         }
@@ -3299,19 +3341,22 @@ impl RustyRarApp {
 
     /// A small centered box that shows progress for every long job in the main window.
     fn draw_progress_overlay(&mut self, ctx: &egui::Context, p: &Palette) {
-        let (busy, pct, cur, status, files_done, files_total, bytes_done, bytes_total, speed, eta) = {
+        let (busy, pct, cur, status, archive_name, target_name, files_done, files_total, bytes_done, bytes_total, speed, eta, elapsed) = {
             let s = self.shared.lock().unwrap();
             (
                 s.busy,
                 s.progress_pct,
                 s.current_file.clone(),
                 s.status.clone(),
+                s.archive_name.clone(),
+                s.target_name.clone(),
                 s.files_done,
                 s.files_total,
                 s.bytes_done,
                 s.bytes_total,
                 s.speed_mb_s,
                 s.eta_ms,
+                s.elapsed_ms,
             )
         };
         if !busy || self.password_prompt.is_some() {
@@ -3320,68 +3365,81 @@ impl RustyRarApp {
         let lang = self.language;
         let paused = self.cancel.is_paused();
         let frac = (pct / 100.0).clamp(0.0, 1.0);
-        // Keep the box on top of the panels but below the dialogs.
-        egui::Area::new(Id::new("progress_overlay"))
+        // WinRAR-style progress window: resizable, with archive/target lines and a stats block.
+        let title = i18n::tr(lang, if paused { "Paused" } else { "Working..." }).to_owned();
+        egui::Window::new(title.clone())
+            .id(Id::new("progress_overlay"))
             .anchor(Align2::CENTER_CENTER, Vec2::ZERO)
-            .order(egui::Order::Middle)
+            .resizable(true)
+            .collapsible(false)
+            .title_bar(true)
+            .default_width(460.0)
+            .min_width(360.0)
             .show(ctx, |ui| {
-                Frame::none()
-                    .fill(p.popup)
-                    .rounding(Rounding::same(10.0))
-                    .stroke(Stroke::new(1.0_f32, p.line))
-                    .inner_margin(Margin::symmetric(18.0, 16.0))
-                    .show(ui, |ui| {
-                        ui.set_width(380.0);
-                        ui.label(
-                            RichText::new(i18n::tr(lang, if paused { "Paused" } else { "Working..." }))
-                                .font(mica::semibold(16.0))
-                                .color(p.text),
-                        );
-                        ui.add_space(10.0);
-                        progress_bar(ui, p, ui.available_width(), frac, ACCENT);
-                        ui.add_space(8.0);
-                        let line = if !cur.is_empty() { cur.as_str() } else { status.as_str() };
-                        ui.label(RichText::new(line).size(12.0).color(p.sub));
-                        let mut detail = format!("{:.0}%", frac * 100.0);
-                        if files_total > 0 {
-                            detail.push_str(&format!(" • {}/{} files", files_done, files_total));
-                        }
-                        if bytes_total > 0 {
-                            detail.push_str(&format!(
-                                " • {} / {}",
-                                fmt_bytes(bytes_done),
-                                fmt_bytes(bytes_total)
-                            ));
-                        }
-                        if speed > 0.0 {
-                            detail.push_str(&format!(" • {:.1} MB/s", speed));
-                        }
-                        if let Some(ms) = eta {
-                            detail.push_str(&format!(" • Time left {}", fmt_clock(ms)));
-                        }
-                        ui.label(RichText::new(detail).size(12.0).color(p.sub));
-                        ui.add_space(12.0);
-                        ui.horizontal(|ui| {
-                            if mica::button(
-                                ui,
-                                p,
-                                i18n::tr(lang, if paused { "Resume" } else { "Pause" }),
-                                None,
-                                Kind::Normal,
-                                true,
-                                110.0,
-                            )
-                            .clicked()
-                            {
-                                self.cancel.set_paused(!paused);
-                            }
-                            if mica::button(ui, p, i18n::tr(lang, "Cancel"), None, Kind::Normal, true, 110.0)
-                                .clicked()
-                            {
-                                self.cancel.cancel();
-                            }
-                        });
+                ui.add_space(2.0);
+                if !archive_name.is_empty() {
+                    ui.horizontal(|ui| {
+                        ui.label(RichText::new(i18n::tr(lang, "Archive:")).size(12.0).color(p.sub));
+                        ui.label(RichText::new(&archive_name).size(12.0).color(p.text));
                     });
+                }
+                if !target_name.is_empty() {
+                    ui.horizontal(|ui| {
+                        ui.label(RichText::new(i18n::tr(lang, "Target:")).size(12.0).color(p.sub));
+                        ui.label(RichText::new(&target_name).size(12.0).color(p.text));
+                    });
+                }
+                ui.add_space(6.0);
+                let line = if !cur.is_empty() { cur.as_str() } else { status.as_str() };
+                ui.label(RichText::new(line).size(12.0).color(p.sub).strong());
+                let pct_text = format!("{:.0}%", frac * 100.0);
+                ui.horizontal(|ui| {
+                    ui.label(RichText::new(&pct_text).size(12.0).color(p.text));
+                    progress_bar(ui, p, ui.available_width(), frac, ACCENT);
+                });
+                ui.add_space(6.0);
+                // Stats block.
+                let mut stats = Vec::new();
+                if files_total > 0 {
+                    stats.push(format!("Files: {} / {}", files_done, files_total));
+                }
+                if bytes_total > 0 {
+                    stats.push(format!("Size: {} / {}", fmt_bytes(bytes_done), fmt_bytes(bytes_total)));
+                }
+                if speed > 0.0 {
+                    stats.push(format!("Speed: {:.1} MB/s", speed));
+                }
+                if let Some(ms) = eta {
+                    stats.push(format!("Time left: {}", fmt_clock(ms)));
+                }
+                if elapsed > 0 {
+                    stats.push(format!("Elapsed: {:.1}s", elapsed as f64 / 1000.0));
+                }
+                for s in &stats {
+                    ui.label(RichText::new(s).size(12.0).color(p.sub));
+                }
+                ui.add_space(10.0);
+                ui.horizontal(|ui| {
+                    if mica::button(
+                        ui,
+                        p,
+                        i18n::tr(lang, if paused { "Resume" } else { "Pause" }),
+                        None,
+                        Kind::Normal,
+                        true,
+                        100.0,
+                    )
+                    .clicked()
+                    {
+                        self.cancel.set_paused(!paused);
+                    }
+                    if mica::button(ui, p, i18n::tr(lang, "Background"), None, Kind::Normal, true, 100.0).clicked() {
+                        ctx.send_viewport_cmd(egui::ViewportCommand::Minimized(true));
+                    }
+                    if mica::button(ui, p, i18n::tr(lang, "Cancel"), None, Kind::Normal, true, 100.0).clicked() {
+                        self.cancel.cancel();
+                    }
+                });
             });
         ctx.request_repaint_after(std::time::Duration::from_millis(80));
     }
@@ -3750,6 +3808,11 @@ impl RustyRarApp {
     }
 
     fn create_dialog(&mut self, ctx: &egui::Context, p: &Palette, busy: bool) {
+        if self.create_output.trim().is_empty() && !self.create_inputs.is_empty() {
+            let ext = self.create_format.extension();
+            let stem = self.create_inputs.first().and_then(|p| p.file_stem()).map(|s| s.to_string_lossy().into_owned()).unwrap_or_else(|| "archive".into());
+            self.create_output = format!("{stem}.{ext}");
+        }
         let lang = self.language;
         let owner = self.backdrop;
         let (mut create, mut cancel) = (false, false);
@@ -3776,6 +3839,22 @@ impl RustyRarApp {
             });
             ui.add_space(4.0);
             self.draw_inputs(ui, p);
+
+            // Inline archive path field with Browse (WinRAR-style).
+            section(ui, i18n::tr(lang, "Archive name:"));
+            ui.horizontal(|ui| {
+                let width = (ui.available_width() - 90.0).max(120.0);
+                mica::text_field(ui, p, &mut self.create_output, "archive.zip", width, None);
+                if mica::button(ui, p, i18n::tr(lang, "Browse..."), None, Kind::Normal, true, 0.0).clicked() {
+                    // Use save dialog to pick output path, then put into field.
+                    let ext = self.create_format.extension();
+                    let stem = self.create_inputs.first().and_then(|p| p.file_stem()).map(|s| s.to_string_lossy().into_owned()).unwrap_or_else(|| "archive".into());
+                    let default_name = format!("{stem}.{ext}");
+                    if let Some(out) = dialogs::save_archive_dialog(lang, None, &default_name, ext) {
+                        self.create_output = out.display().to_string();
+                    }
+                }
+            });
 
             let formats = [
                 ArchiveFormat::Zip,
@@ -3849,18 +3928,23 @@ impl RustyRarApp {
                 mica::text_field(ui, p, &mut self.create_password, "", width, secret);
             }
 
-            let ready = !self.create_inputs.is_empty() && !busy && split_res.is_ok() && (!is_rar || rar_ready);
+            // WinRAR-style options.
+            section(ui, i18n::tr(lang, "Options:"));
+            ui.checkbox(&mut self.create_delete_source, i18n::tr(lang, "Delete source files after archiving"));
+            ui.checkbox(&mut self.create_overwrite, i18n::tr(lang, "Overwrite existing archive"));
+
+            let ready = !self.create_inputs.is_empty() && !busy && split_res.is_ok() && (!is_rar || rar_ready) && !self.create_output.trim().is_empty();
             mica::dialog_footer(ui, p, |ui| {
                 let no = i18n::tr(lang, "Cancel");
                 cancel |= mica::button(ui, p, no, None, Kind::Normal, true, 112.0).clicked();
-                create |= mica::button(ui, p, title, None, Kind::Primary, ready, 140.0).clicked();
+                create |= mica::button(ui, p, i18n::tr(lang, "OK"), None, Kind::Primary, ready, 140.0).clicked();
             });
         });
         if !open || cancel {
             self.close_create();
         }
         if create {
-            self.ask_output_and_create();
+            self.create_from_dialog();
         }
     }
 
@@ -3927,6 +4011,30 @@ impl RustyRarApp {
     fn close_create(&mut self) {
         self.show_create = false;
         self.create_show_password = false;
+        self.create_output.clear();
+    }
+
+    fn create_from_dialog(&mut self) {
+        let out = std::path::PathBuf::from(self.create_output.trim());
+        if out.as_os_str().is_empty() {
+            return;
+        }
+        let ext = self.create_format.extension();
+        // Ensure extension matches format if missing.
+        let out = if out.extension().is_none() {
+            out.with_extension(ext.trim_start_matches('.'))
+        } else {
+            out
+        };
+        let volume_size = match self.resolved_create_volume_size() {
+            Ok(v) => v,
+            Err(_) => return,
+        };
+        let pw = (!self.create_password.is_empty()).then(|| self.create_password.clone());
+        let inputs = self.create_inputs.clone();
+        let delete_source = self.create_delete_source;
+        self.close_create();
+        self.start_create_direct(inputs, out, self.create_format, self.create_level, pw, volume_size, delete_source);
     }
 
     fn resolved_create_volume_size(&self) -> Result<Option<u64>, String> {
@@ -3943,25 +4051,59 @@ impl RustyRarApp {
         }
     }
 
-    fn ask_output_and_create(&mut self) {
-        let ext = self.create_format.extension();
-        let stem = self
-            .create_inputs
-            .first()
-            .and_then(|p| p.file_stem())
-            .map(|s| s.to_string_lossy().into_owned())
-            .unwrap_or_else(|| "archive".into());
-        let default_name = format!("{stem}.{ext}");
-        let volume_size = match self.resolved_create_volume_size() {
-            Ok(v) => v,
-            Err(_) => return,
+
+    fn extract_dialog(&mut self, ctx: &egui::Context, p: &Palette, busy: bool) {
+        let lang = self.language;
+        let owner = self.backdrop;
+        let archive = self.extract_archive.clone();
+        let Some(archive) = archive else {
+            self.show_extract = false;
+            return;
         };
-        if let Some(out) = dialogs::save_archive_dialog(self.language, None, &default_name, ext) {
-            let pw = (!self.create_password.is_empty()).then(|| self.create_password.clone());
-            let inputs = self.create_inputs.clone();
-            // The main window shows the progress.
-            self.close_create();
-            self.start_create_direct(inputs, out, self.create_format, self.create_level, pw, volume_size, false);
+        let (mut ok, mut cancel) = (false, false);
+        let title = i18n::tr(lang, "Extract Files");
+        let size = vec2(560.0, 320.0);
+        let open = mica::dialog(ctx, p, lang, owner, "extract_dialog", title, size, |ui| {
+            let name = archive.file_name().unwrap_or_default().to_string_lossy();
+            ui.label(RichText::new(i18n::trf(lang, "Extract from: {}", &[&name])).size(13.0).color(p.sub));
+            ui.add_space(6.0);
+            section(ui, i18n::tr(lang, "Extract to:"));
+            ui.horizontal(|ui| {
+                let width = (ui.available_width() - 90.0).max(120.0);
+                mica::text_field(ui, p, &mut self.extract_dest, "", width, None);
+                if mica::button(ui, p, i18n::tr(lang, "Browse..."), None, Kind::Normal, true, 0.0).clicked() {
+                    if let Some(dir) = dialogs::pick_folder_dialog(lang, "Select Extract Folder") {
+                        self.extract_dest = dir.display().to_string();
+                    }
+                }
+            });
+            ui.add_space(6.0);
+            section(ui, i18n::tr(lang, "Options:"));
+            ui.checkbox(&mut self.extract_overwrite, i18n::tr(lang, "Overwrite existing files"));
+            ui.checkbox(&mut self.extract_new_folder, i18n::tr(lang, "Extract to new folder"));
+            let ready = !busy && !self.extract_dest.trim().is_empty();
+            mica::dialog_footer(ui, p, |ui| {
+                cancel |= mica::button(ui, p, i18n::tr(lang, "Cancel"), None, Kind::Normal, true, 112.0).clicked();
+                ok |= mica::button(ui, p, i18n::tr(lang, "OK"), None, Kind::Primary, ready, 140.0).clicked();
+            });
+        });
+        if !open || cancel {
+            self.show_extract = false;
+            self.extract_archive = None;
+        }
+        if ok {
+            let dest = std::path::PathBuf::from(self.extract_dest.trim());
+            let target = if self.extract_new_folder {
+                ExtractTarget::ToFolder
+            } else {
+                ExtractTarget::Custom(dest)
+            };
+            let archive = self.extract_archive.clone().unwrap();
+            let overwrite = self.extract_overwrite;
+            let entries = self.selection_for_extract();
+            self.show_extract = false;
+            self.extract_archive = None;
+            self.start_extract(archive, target, entries, overwrite);
         }
     }
 
