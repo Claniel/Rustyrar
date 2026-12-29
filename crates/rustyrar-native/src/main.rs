@@ -2099,8 +2099,14 @@ impl RustyRarApp {
 
     /// Progress window opened from the Explorer menu.
     fn draw_quick_mode(&mut self, ctx: &egui::Context) {
-        let (busy, status, done, had_error, has_warning, pct, cur_file, stats) = {
+        let (busy, status, done, had_error, has_warning, pct, cur_file, stats, summary) = {
             let s = self.shared.lock().unwrap();
+            let summary = match &s.result {
+                Some(OpResult::Extract(Ok(os), _)) => Some((os.bytes_processed, os.elapsed_ms, os.average_speed_mb_s, os.output_path.clone())),
+                Some(OpResult::Create(Ok(os))) => Some((os.bytes_processed, os.elapsed_ms, os.average_speed_mb_s, os.output_path.clone())),
+                Some(OpResult::Test(Ok(ts))) => Some((ts.bytes_verified, ts.elapsed_ms, 0.0, ts.archive_path.clone())),
+                _ => None,
+            };
             (
                 s.busy,
                 s.status.clone(),
@@ -2110,11 +2116,13 @@ impl RustyRarApp {
                 s.progress_pct,
                 s.current_file.clone(),
                 QuickStats {
+                    elapsed_ms: s.elapsed_ms,
                     eta_ms: s.eta_ms,
                     speed_mb_s: s.speed_mb_s,
                     files: (s.files_done, s.files_total),
                     bytes: (s.bytes_done, s.bytes_total),
                 },
+                summary,
             )
         };
         let lang = self.language;
@@ -2311,6 +2319,24 @@ impl RustyRarApp {
                     ui.add_space(4.0);
                     if busy {
                         stats.draw(ui, &p, lang, paused);
+                    } else if done && !had_error && !has_warning {
+                        // Completion summary, mirroring OperationCenter.
+                        if let Some((bytes, elapsed, speed, out)) = &summary {
+                            let line = format!(
+                                "Completed — {} at {:.1} MB/s in {}",
+                                fmt_bytes(*bytes),
+                                speed,
+                                fmt_clock(*elapsed)
+                            );
+                            let (r1, _) = ui.allocate_exact_size(vec2(ui.available_width(), 20.0), Sense::hover());
+                            mica::text_in(ui, r1, &line, mica::semibold(13.0), p.ok, Align2::LEFT_CENTER);
+                            let src_line = archive.display().to_string();
+                            let (r2, _) = ui.allocate_exact_size(vec2(ui.available_width(), 18.0), Sense::hover());
+                            mica::text_in(ui, r2, &src_line, FontId::proportional(12.0), p.sub, Align2::LEFT_CENTER);
+                            let out_line = format!("Output: {}", out.display());
+                            let (r3, _) = ui.allocate_exact_size(vec2(ui.available_width(), 18.0), Sense::hover());
+                            mica::text_in(ui, r3, &out_line, FontId::proportional(12.0), p.sub, Align2::LEFT_CENTER);
+                        }
                     }
                 }
             });
@@ -4035,6 +4061,7 @@ impl RustyRarApp {
 
 /// Numbers under the progress bar of a quick window.
 struct QuickStats {
+    elapsed_ms: u64,
     eta_ms: Option<u64>,
     speed_mb_s: f64,
     files: (u64, u64),
@@ -4044,6 +4071,7 @@ struct QuickStats {
 impl QuickStats {
     fn draw(&self, ui: &mut egui::Ui, p: &Palette, lang: Language, paused: bool) {
         let known = |ok: bool, text: String| if ok { text } else { "—".to_owned() };
+        let elapsed = fmt_clock(self.elapsed_ms);
         let left = self.eta_ms.filter(|_| !paused).map_or_else(|| "—".to_owned(), fmt_clock);
         let speed = known(!paused && self.speed_mb_s > 0.0, format!("{:.1} MB/s", self.speed_mb_s));
         let files = known(self.files.1 > 0, format!("{} / {}", self.files.0, self.files.1));
@@ -4055,10 +4083,11 @@ impl QuickStats {
         // The processed size is the longest value, so it gets the widest column.
         let mut x = row.left();
         for (label, value, share) in [
-            ("Time left", left, 0.20),
-            ("Speed", speed, 0.22),
-            ("Files", files, 0.22),
-            ("Processed", bytes, 0.36),
+            ("Elapsed", elapsed, 0.18),
+            ("Time left", left, 0.18),
+            ("Speed", speed, 0.16),
+            ("Files", files, 0.18),
+            ("Processed", bytes, 0.30),
         ] {
             let w = row.width() * share;
             let top = Rect::from_min_size(pos2(x, row.top()), vec2(w - 8.0, 17.0));
