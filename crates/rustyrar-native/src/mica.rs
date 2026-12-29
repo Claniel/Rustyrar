@@ -816,7 +816,14 @@ pub fn dialog(
 ) -> bool {
     let height_id = Id::new(("dialog_height", id));
     let pos_id = Id::new(("dialog_pos", id));
-    let height = ctx.data(|d| d.get_temp::<f32>(height_id)).unwrap_or(initial.y);
+    // Never taller than the monitor, or the footer buttons fall off the screen.
+    let monitor = ctx.input(|i| i.viewport().monitor_size);
+    let max_h = monitor.map(|m| m.y - 48.0).unwrap_or(f32::INFINITY);
+    let height = ctx
+        .data(|d| d.get_temp::<f32>(height_id))
+        .unwrap_or(initial.y)
+        .min(max_h)
+        .max(initial.y.min(max_h));
     let size = vec2(initial.x, height);
     let mut builder = egui::ViewportBuilder::default()
         .with_title(title)
@@ -827,14 +834,25 @@ pub fn dialog(
         .with_maximize_button(false)
         .with_minimize_button(false);
     // It opens centred on the program and then stays where the user leaves it.
+    // The position is clamped to the monitor, or the dialog can open partly off-screen.
+    let clamp = |p: Pos2| -> Pos2 {
+        match monitor {
+            Some(m) => Pos2::new(
+                p.x.clamp(0.0, (m.x - size.x).max(0.0)),
+                p.y.clamp(0.0, (m.y - size.y).max(0.0)),
+            ),
+            None => p,
+        }
+    };
     let pos = ctx.data(|d| d.get_temp::<Pos2>(pos_id)).or_else(|| {
         let outer = ctx.input(|i| i.viewport().outer_rect)?;
         let pos = outer.center() - size / 2.0;
+        let pos = clamp(pos);
         ctx.data_mut(|d| d.insert_temp(pos_id, pos));
         Some(pos)
     });
     if let Some(pos) = pos {
-        builder = builder.with_position(pos);
+        builder = builder.with_position(clamp(pos));
     }
 
     let mut open = true;
@@ -861,11 +879,32 @@ pub fn dialog(
                     text_in(ui, text, title, FontId::proportional(12.0), p.sub, Align2::LEFT_CENTER);
                     caption_buttons(ui, p, lang, DIALOG_CAPTION);
                 }
-                // The panel itself always fills the window, so only the content is measured.
-                let used = ui.scope(|ui| content(ui)).response.rect.bottom().ceil();
-                if (used - height).abs() > 0.5 {
-                    ctx.data_mut(|d| d.insert_temp(height_id, used));
-                    ctx.request_repaint_of(egui::ViewportId::ROOT);
+                // When the window hit the monitor cap, the content may be taller than it, so scroll.
+                let clipped = height >= max_h;
+                let mut min_rect = egui::Rect::NOTHING;
+                let mut draw = |ui: &mut Ui| {
+                    content(ui);
+                    min_rect = ui.min_rect();
+                };
+                if clipped {
+                    egui::ScrollArea::vertical().auto_shrink([false, false]).show(ui, &mut draw);
+                } else {
+                    ui.scope(&mut draw);
+                }
+                if !clipped {
+                    let used = min_rect.bottom().ceil().min(max_h);
+                    if (used - height).abs() > 0.5 {
+                        ctx.data_mut(|d| d.insert_temp(height_id, used));
+                        ctx.request_repaint();
+                    }
+                    // A grown window needs another frame, or the new area stays black.
+                    let seen_id = Id::new(("dialog_seen_height", id));
+                    let seen = ctx.data(|d| d.get_temp::<f32>(seen_id));
+                    let now = ctx.screen_rect().height();
+                    if seen != Some(now) {
+                        ctx.data_mut(|d| d.insert_temp(seen_id, now));
+                        ctx.request_repaint();
+                    }
                 }
             });
         outline(ctx, p, backdrop);

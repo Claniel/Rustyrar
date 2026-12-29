@@ -4422,7 +4422,17 @@ fn settings_row(
 
 impl eframe::App for RustyRarApp {
     fn clear_color(&self, _visuals: &egui::Visuals) -> [f32; 4] {
-        [0.0; 4]
+        if self.backdrop.active {
+            [0.0; 4]
+        } else {
+            let p = self.palette();
+            [
+                p.base.r() as f32 / 255.0,
+                p.base.g() as f32 / 255.0,
+                p.base.b() as f32 / 255.0,
+                1.0,
+            ]
+        }
     }
 
     fn update(&mut self, ctx: &egui::Context, _frame: &mut eframe::Frame) {
