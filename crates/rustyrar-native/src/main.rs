@@ -670,6 +670,7 @@ struct RustyRarApp {
     shared: Arc<Mutex<SharedState>>,
     /// Set when a quick window shows a success, so it can close by itself.
     quick_close_at: Option<std::time::Instant>,
+    quick_close_delay_secs: u64,
     /// True while the drag-out extraction runs and its progress window shows.
     drag_out_active: bool,
     /// Reads an archive in a background thread, so the window keeps drawing.
@@ -779,6 +780,7 @@ impl RustyRarApp {
                 has_warning: false,
             })),
             quick_close_at: None,
+            quick_close_delay_secs: Self::load_quick_close_delay(),
             drag_out_active: false,
             open_rx: None,
             open_path: None,
@@ -1547,6 +1549,17 @@ impl RustyRarApp {
             .unwrap_or_else(Language::detect)
     }
 
+    fn load_quick_close_delay() -> u64 {
+        Self::load_settings()
+            .get("quick_close_delay_secs")
+            .and_then(|v| v.as_u64())
+            .unwrap_or(3)
+    }
+
+    fn save_quick_close_delay(secs: u64) {
+        Self::save_setting("quick_close_delay_secs", serde_json::json!(secs));
+    }
+
     fn save_language(lang: Language) {
         Self::save_setting("language", serde_json::json!(lang.code()));
     }
@@ -2084,9 +2097,6 @@ impl RustyRarApp {
         }
     }
 
-    /// Seconds a quick window stays open after a success before it closes.
-    const QUICK_AUTO_CLOSE_SECS: u64 = 3;
-
     /// Progress window opened from the Explorer menu.
     fn draw_quick_mode(&mut self, ctx: &egui::Context) {
         let (busy, status, done, had_error, has_warning, pct, cur_file, stats) = {
@@ -2114,13 +2124,15 @@ impl RustyRarApp {
         let paused = busy && self.cancel.is_paused();
 
         // Close by itself after a success. On an error, a warning or a cancel the window stays open,
-        // so the message can be read.
+        // so the message can be read. The delay (and whether this happens at all) is configurable
+        // in Settings ("Close when done").
         let mut closes_in: Option<u64> = None;
-        if done && !had_error && !has_warning {
+        let delay = self.quick_close_delay_secs;
+        if delay > 0 && done && !had_error && !has_warning {
             let started = *self
                 .quick_close_at
                 .get_or_insert_with(std::time::Instant::now);
-            let left = std::time::Duration::from_secs(Self::QUICK_AUTO_CLOSE_SECS)
+            let left = std::time::Duration::from_secs(delay)
                 .saturating_sub(started.elapsed());
             if left.is_zero() {
                 ctx.send_viewport_cmd(egui::ViewportCommand::Close);
@@ -3842,6 +3854,37 @@ impl RustyRarApp {
                         self.language = chosen;
                         Self::save_language(chosen);
                         Self::relabel_context_menu(self);
+                    }
+                });
+            });
+            settings_card(ui, p, |ui| {
+                let lang = self.language;
+                settings_row(ui, p, i18n::tr(lang, "Close when done:"), 300.0, |ui| {
+                    let mut enabled = self.quick_close_delay_secs > 0;
+                    if ui.checkbox(&mut enabled, "").changed() {
+                        if enabled {
+                            if self.quick_close_delay_secs == 0 {
+                                self.quick_close_delay_secs = 3;
+                            }
+                        } else {
+                            self.quick_close_delay_secs = 0;
+                        }
+                        Self::save_quick_close_delay(self.quick_close_delay_secs);
+                    }
+                    let mut delay = self.quick_close_delay_secs;
+                    if enabled {
+                        egui::ComboBox::from_id_salt("quick_close_delay")
+                            .width(120.0)
+                            .selected_text(if delay == 0 { "Off".to_string() } else { format!("{} s", delay) })
+                            .show_ui(ui, |ui| {
+                                for &d in &[1u64, 3, 5] {
+                                    ui.selectable_value(&mut delay, d, format!("{} s", d));
+                                }
+                            });
+                        if delay != self.quick_close_delay_secs {
+                            self.quick_close_delay_secs = delay;
+                            Self::save_quick_close_delay(delay);
+                        }
                     }
                 });
             });
