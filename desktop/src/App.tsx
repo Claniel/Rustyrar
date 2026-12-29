@@ -23,6 +23,8 @@ import {
   getAppVersion,
   getContextMenuStatus,
   getQuickPlaces,
+  getQuickCloseDelay,
+  setQuickCloseDelay,
   getStartupAction,
   getStartupArchive,
   installUpdate,
@@ -126,6 +128,17 @@ export function App() {
   const [activeJobMeta, setActiveJobMeta] = useState<ActiveJobMeta | null>(null);
   const [lastJobMeta, setLastJobMeta] = useState<ActiveJobMeta | null>(null);
   const [standaloneMode, setStandaloneMode] = useState(false);
+  const [quickCloseDelay, setQuickCloseDelayState] = useState(3);
+
+  useEffect(() => {
+    if (!standaloneMode) return;
+    if (!lastOutcome || !lastOutcome.ok || lastOutcome.cancelled) return;
+    if (quickCloseDelay <= 0) return;
+    const handle = window.setTimeout(() => {
+      void windowControls.close();
+    }, quickCloseDelay * 1000);
+    return () => window.clearTimeout(handle);
+  }, [standaloneMode, lastOutcome, quickCloseDelay]);
   const [jobInBackground, setJobInBackground] = useState(false);
   const [jobProgress, setJobProgress] = useState<ProgressEvent | null>(null);
   const [lastOutcome, setLastOutcome] = useState<JobFinishedPayload | null>(null);
@@ -347,17 +360,19 @@ export function App() {
       startupStartedRef.current = true;
 
       try {
-        const [places, startup, startupAction, ctx, ver] = await Promise.all([
+        const [places, startup, startupAction, ctx, ver, delay] = await Promise.all([
           getQuickPlaces(),
           getStartupArchive(),
           getStartupAction(),
           getContextMenuStatus(),
           getAppVersion(),
+          getQuickCloseDelay(),
         ]);
         if (disposed) return;
         setQuickPlaces(places);
         setContextMenuStatus(ctx);
         setAppVersion(ver);
+        setQuickCloseDelayState(delay);
 
         // Silent background update check (fails quietly when offline)
         void checkForUpdate()
@@ -1157,6 +1172,11 @@ export function App() {
           onToggleContextMenu={async (enable) => {
             const next = await setContextMenuEnabled(enable);
             setContextMenuStatus(next);
+          }}
+          quickCloseDelay={quickCloseDelay}
+          onQuickCloseDelayChange={(secs) => {
+            setQuickCloseDelayState(secs);
+            void setQuickCloseDelay(secs);
           }}
           appVersion={appVersion}
           updateInfo={updateInfo}

@@ -31,6 +31,16 @@ export async function getStartupAction(): Promise<StartupAction | null> {
   return invoke<StartupAction | null>("get_startup_action");
 }
 
+export async function getQuickCloseDelay(): Promise<number> {
+  if (!isTauriRuntime()) return 3;
+  return invoke<number>("get_quick_close_delay");
+}
+
+export async function setQuickCloseDelay(secs: number): Promise<void> {
+  if (!isTauriRuntime()) return;
+  return invoke<void>("set_quick_close_delay", { secs });
+}
+
 export async function listArchive(path: string, password?: string | null): Promise<ArchiveListing> {
   return invoke<ArchiveListing>("list_archive_cmd", {
     path,
