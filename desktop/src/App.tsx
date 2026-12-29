@@ -130,6 +130,10 @@ export function App() {
   const [standaloneMode, setStandaloneMode] = useState(false);
   const [quickCloseDelay, setQuickCloseDelayState] = useState(3);
 
+  const [jobInBackground, setJobInBackground] = useState(false);
+  const [jobProgress, setJobProgress] = useState<ProgressEvent | null>(null);
+  const [lastOutcome, setLastOutcome] = useState<JobFinishedPayload | null>(null);
+
   useEffect(() => {
     if (!standaloneMode) return;
     if (!lastOutcome || !lastOutcome.ok || lastOutcome.cancelled) return;
@@ -139,9 +143,6 @@ export function App() {
     }, quickCloseDelay * 1000);
     return () => window.clearTimeout(handle);
   }, [standaloneMode, lastOutcome, quickCloseDelay]);
-  const [jobInBackground, setJobInBackground] = useState(false);
-  const [jobProgress, setJobProgress] = useState<ProgressEvent | null>(null);
-  const [lastOutcome, setLastOutcome] = useState<JobFinishedPayload | null>(null);
   const pendingActionRef = useRef<string | null>(null);
   const startupStartedRef = useRef(false);
   const activeArchiveRef = useRef<string | null>(null);
