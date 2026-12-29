@@ -713,7 +713,7 @@ impl RustyRarApp {
             dark: true,
             applied_theme: None,
             backdrop: mica::Backdrop::new(cc, true),
-            show_details: true,
+            show_details: false,
             quick_title: String::new(),
             language: Self::load_language(),
             mode: mode.clone(),
@@ -2654,14 +2654,17 @@ impl RustyRarApp {
     fn draw_entries(&mut self, ui: &mut egui::Ui, p: &Palette, l: &ArchiveListing, ready: bool) -> Option<Action> {
         const ROW: f32 = 34.0;
         // Name, share of the width, aligned to the right, narrowest table that shows it
-        const COLS: [(&str, f32, bool, f32); 7] = [
-            ("Name", 0.32, false, 0.0),
-            ("Size", 0.11, true, 0.0),
-            ("Type", 0.14, false, 560.0),
-            ("Packed", 0.115, true, 480.0),
-            ("Ratio", 0.095, true, 680.0),
-            ("Modified", 0.19, false, 0.0),
-            ("Method", 0.125, false, 800.0),
+        // WinRAR column order: Name, Size, Packed, Type, Modified, CRC, then
+        // RustyRAR extras (Ratio, Method). Attributes are not provided by the core.
+        const COLS: [(&str, f32, bool, f32); 8] = [
+            ("Name", 0.26, false, 0.0),
+            ("Size", 0.10, true, 0.0),
+            ("Packed", 0.10, true, 480.0),
+            ("Type", 0.12, false, 560.0),
+            ("Modified", 0.17, false, 0.0),
+            ("CRC", 0.09, true, 720.0),
+            ("Ratio", 0.08, true, 800.0),
+            ("Method", 0.08, false, 900.0),
         ];
         let lang = self.language;
         ui.spacing_mut().item_spacing.y = 0.0;
@@ -2722,7 +2725,7 @@ impl RustyRarApp {
         let total: f32 = (0..COLS.len()).map(share).sum();
         let cells = |row: Rect| {
             let mut x = row.left();
-            [0, 1, 2, 3, 4, 5, 6].map(|i| {
+            [0, 1, 2, 3, 4, 5, 6, 7].map(|i| {
                 let w = row.width() * share(i) / total;
                 let cell = Rect::from_min_size(pos2(x, row.top()), vec2(w, row.height()));
                 x += w;
@@ -2911,7 +2914,7 @@ impl RustyRarApp {
     }
 
     /// Text of every column after the name.
-    fn row_values(lang: Language, row: &DisplayRow) -> [String; 6] {
+    fn row_values(lang: Language, row: &DisplayRow) -> [String; 7] {
         let kind = if row.is_dir {
             i18n::tr(lang, "File folder").to_owned()
         } else {
@@ -2923,13 +2926,14 @@ impl RustyRarApp {
         };
         [
             if row.is_dir { String::new() } else { fmt_bytes(row.size) },
-            kind,
             row.compressed_size.map(fmt_bytes).unwrap_or_default(),
-            row.ratio.map(|r| format!("{r:.1}%")).unwrap_or_default(),
+            kind,
             row.modified
                 .as_deref()
                 .map(|m| m.chars().take(16).collect::<String>().replace('T', " "))
                 .unwrap_or_default(),
+            row.crc32.map(|c| format!("{c:08X}")).unwrap_or_default(),
+            row.ratio.map(|r| format!("{r:.1}%")).unwrap_or_default(),
             row.method.clone().unwrap_or_default(),
         ]
     }
@@ -3538,7 +3542,7 @@ impl RustyRarApp {
                 } else if let Some(msg) = &self.toast {
                     (msg.clone(), p.ok)
                 } else if let Some(l) = &self.listing {
-                    let totals = i18n::trf(
+                    let mut totals = i18n::trf(
                         lang,
                         "Total {} folders and {} files  •  {} unpacked ({} packed, {})",
                         &[
@@ -3549,6 +3553,35 @@ impl RustyRarApp {
                             l.format_label.as_str(),
                         ],
                     );
+                    // WinRAR-style selection segment.
+                    if !self.selected.is_empty() {
+                        let (mut sel_count, mut sel_unpacked, mut sel_packed) = (0usize, 0u64, 0u64);
+                        for e in &l.entries {
+                            let norm = normalize_archive_path(&e.path);
+                            if self.selected.contains(&norm) {
+                                sel_count += 1;
+                                if !e.is_dir {
+                                    sel_unpacked += e.size;
+                                    sel_packed += e.compressed_size.unwrap_or(e.size);
+                                }
+                            }
+                        }
+                        // Folders are shown as rows but are not single archive entries;
+                        // count them too so the segment is not misleading.
+                        let folder_selected = self.selected.len().saturating_sub(sel_count);
+                        sel_count = self.selected.len();
+                        let seg = i18n::trf(
+                            lang,
+                            "  •  {} selected ({} / {})",
+                            &[
+                                &sel_count.to_string(),
+                                &fmt_bytes(sel_unpacked),
+                                &fmt_bytes(sel_packed),
+                            ],
+                        );
+                        let _ = folder_selected;
+                        totals.push_str(&seg);
+                    }
                     (totals, p.sub)
                 } else {
                     let key = "RustyRAR v{}  •  ZIP / RAR / 7Z / TAR / ZST  •  Zero WebView2";
@@ -4274,6 +4307,7 @@ struct DisplayRow {
     ratio: Option<f64>,
     modified: Option<String>,
     method: Option<String>,
+    crc32: Option<u32>,
     encrypted: bool,
 }
 
@@ -4380,6 +4414,7 @@ fn build_dir_view(entries: &[ArchiveEntry], current_dir: &str, filter_lower: &st
                     ratio: e.ratio,
                     modified: e.modified.clone(),
                     method: e.method.clone(),
+                    crc32: e.crc32,
                     encrypted: e.encrypted,
                 }
             })
@@ -4433,6 +4468,7 @@ fn build_dir_view(entries: &[ArchiveEntry], current_dir: &str, filter_lower: &st
                 ratio: None,
                 modified: None,
                 method: None,
+                crc32: None,
                 encrypted: false,
             });
         } else if e.is_dir {
@@ -4450,6 +4486,7 @@ fn build_dir_view(entries: &[ArchiveEntry], current_dir: &str, filter_lower: &st
                 ratio: None,
                 modified: None,
                 method: None,
+                crc32: e.crc32,
                 encrypted: e.encrypted,
             });
             entry.modified = e.modified.clone().or_else(|| entry.modified.clone());
@@ -4465,6 +4502,7 @@ fn build_dir_view(entries: &[ArchiveEntry], current_dir: &str, filter_lower: &st
                 ratio: e.ratio,
                 modified: e.modified.clone(),
                 method: e.method.clone(),
+                crc32: e.crc32,
                 encrypted: e.encrypted,
             });
         }
