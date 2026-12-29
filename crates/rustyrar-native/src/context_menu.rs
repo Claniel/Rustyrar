@@ -158,6 +158,10 @@ fn write_submenu(
     menu.set_value("MUIVerb", &MENU_LABEL)
         .map_err(|e| e.to_string())?;
     menu.set_value("Icon", &icon).map_err(|e| e.to_string())?;
+    if many {
+        menu.set_value("MultiSelectModel", &"Player")
+            .map_err(|e| e.to_string())?;
+    }
     // An empty SubCommands value tells Explorer to use the "shell" subkey below.
     menu.set_value("SubCommands", &"")
         .map_err(|e| e.to_string())?;
