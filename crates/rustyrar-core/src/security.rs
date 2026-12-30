@@ -44,81 +44,6 @@ pub fn sanitize_extract_path(dest_root: &Path, raw_entry_path: &str) -> Result<P
     Ok(out)
 }
 
-/// Normalize an archive entry path into clean forward-slash relative segments.
-/// Rejects path traversal (`..`), absolute paths, drive letters, and NUL bytes.
-pub fn normalize_archive_entry_path(raw: &str) -> Result<String, RustyRarError> {
-    if raw.contains('\0') {
-        return Err(RustyRarError::UnsafePath {
-            entry: raw.to_owned(),
-            reason: "contains NUL byte".to_owned(),
-        });
-    }
-
-    let slash_norm = raw.replace('\\', "/");
-    let trimmed = slash_norm.trim_end_matches('/');
-
-    // Reject explicit Windows drive prefixes like "C:" or UNC "//server/share" even on Linux hosts.
-    if slash_norm.starts_with('/')
-        || slash_norm.starts_with("//")
-        || (slash_norm.as_bytes().get(1) == Some(&b':')
-            && slash_norm
-                .as_bytes()
-                .first()
-                .is_some_and(u8::is_ascii_alphabetic))
-    {
-        return Err(RustyRarError::UnsafePath {
-            entry: raw.to_owned(),
-            reason: "absolute or drive-qualified path is forbidden".to_owned(),
-        });
-    }
-
-    let mut clean_parts: Vec<&str> = Vec::new();
-    for comp in Path::new(trimmed).components() {
-        match comp {
-            Component::Normal(seg) => {
-                let s = seg.to_str().ok_or_else(|| RustyRarError::UnsafePath {
-                    entry: raw.to_owned(),
-                    reason: "non-UTF-8 path segment".to_owned(),
-                })?;
-                if s == ".." {
-                    return Err(RustyRarError::UnsafePath {
-                        entry: raw.to_owned(),
-                        reason: "parent directory traversal ('..') is forbidden".to_owned(),
-                    });
-                }
-                if !s.is_empty() && s != "." {
-                    clean_parts.push(s);
-                }
-            }
-            Component::CurDir => {}
-            Component::ParentDir => {
-                return Err(RustyRarError::UnsafePath {
-                    entry: raw.to_owned(),
-                    reason: "parent directory traversal ('..') is forbidden".to_owned(),
-                });
-            }
-            Component::RootDir | Component::Prefix(_) => {
-                return Err(RustyRarError::UnsafePath {
-                    entry: raw.to_owned(),
-                    reason: "root or prefix component is forbidden".to_owned(),
-                });
-            }
-        }
-    }
-
-    // Double-check split segments directly in case platform Path::components treated backslashes differently.
-    for raw_seg in trimmed.split('/') {
-        if raw_seg == ".." {
-            return Err(RustyRarError::UnsafePath {
-                entry: raw.to_owned(),
-                reason: "parent directory traversal ('..') is forbidden".to_owned(),
-            });
-        }
-    }
-
-    Ok(clean_parts.join("/"))
-}
-
 /// Verify that `target` does not escape `dest_root` through an existing symlink/junction.
 ///
 /// The caller already rejects `..`, drive letters and absolute paths, so only a link
@@ -210,6 +135,114 @@ pub fn verify_contained_path(
     Ok(())
 }
 
+/// Check an untrusted archive entry path and return it as a clean path below the destination.
+///
+/// Zip-Slip protection, together with `Extractor`, which looks for links on the disk: the
+/// rules of `normalize_archive_entry_path` hold, and the path must not be empty.
+///
+/// Names of Windows devices are not unsafe: `Extractor` skips them where they are not files.
+pub(crate) fn clean_entry_path(raw_entry_path: &str) -> Result<String, RustyRarError> {
+    let rel = normalize_archive_entry_path(raw_entry_path)?;
+    if rel.is_empty() {
+        return Err(RustyRarError::UnsafePath {
+            entry: raw_entry_path.to_owned(),
+            reason: "empty entry path".to_owned(),
+        });
+    }
+    Ok(rel)
+}
+
+/// Normalize an archive entry path into clean forward-slash relative segments.
+/// Rejects path traversal (`..`), absolute paths, drive letters (on Windows any `:`), and NUL bytes.
+///
+/// Listing, testing, preview and extraction all use this, so they agree on what is unsafe.
+pub fn normalize_archive_entry_path(raw: &str) -> Result<String, RustyRarError> {
+    normalize_for(raw, cfg!(windows))
+}
+
+/// `windows` is a parameter so that the Windows rule can be tested on every system.
+fn normalize_for(raw: &str, windows: bool) -> Result<String, RustyRarError> {
+    if raw.contains('\0') {
+        return Err(RustyRarError::UnsafePath {
+            entry: raw.to_owned(),
+            reason: "contains NUL byte".to_owned(),
+        });
+    }
+
+    let slash_norm = raw.replace('\\', "/");
+    let trimmed = slash_norm.trim_end_matches('/');
+
+    // Reject explicit Windows drive prefixes like "C:" or UNC "//server/share" even on Linux hosts.
+    if slash_norm.starts_with('/')
+        || slash_norm.starts_with("//")
+        || (slash_norm.as_bytes().get(1) == Some(&b':')
+            && slash_norm
+                .as_bytes()
+                .first()
+                .is_some_and(u8::is_ascii_alphabetic))
+    {
+        return Err(RustyRarError::UnsafePath {
+            entry: raw.to_owned(),
+            reason: "absolute or drive-qualified path is forbidden".to_owned(),
+        });
+    }
+
+    let mut clean_parts: Vec<&str> = Vec::new();
+    for comp in Path::new(trimmed).components() {
+        match comp {
+            Component::Normal(seg) => {
+                let s = seg.to_str().ok_or_else(|| RustyRarError::UnsafePath {
+                    entry: raw.to_owned(),
+                    reason: "non-UTF-8 path segment".to_owned(),
+                })?;
+                if s == ".." {
+                    return Err(RustyRarError::UnsafePath {
+                        entry: raw.to_owned(),
+                        reason: "parent directory traversal ('..') is forbidden".to_owned(),
+                    });
+                }
+                if !s.is_empty() && s != "." {
+                    clean_parts.push(s);
+                }
+            }
+            Component::CurDir => {}
+            Component::ParentDir => {
+                return Err(RustyRarError::UnsafePath {
+                    entry: raw.to_owned(),
+                    reason: "parent directory traversal ('..') is forbidden".to_owned(),
+                });
+            }
+            Component::RootDir | Component::Prefix(_) => {
+                return Err(RustyRarError::UnsafePath {
+                    entry: raw.to_owned(),
+                    reason: "root or prefix component is forbidden".to_owned(),
+                });
+            }
+        }
+    }
+
+    // Double-check split segments directly in case platform Path::components treated backslashes differently.
+    for raw_seg in trimmed.split('/') {
+        if raw_seg == ".." {
+            return Err(RustyRarError::UnsafePath {
+                entry: raw.to_owned(),
+                reason: "parent directory traversal ('..') is forbidden".to_owned(),
+            });
+        }
+        // Joining a part like `C:evil.txt` replaces the whole path on Windows, wherever it is in
+        // the name. `file.txt:stream` would write to an alternate data stream, and
+        // `a.exe:Zone.Identifier` replace the Mark of the Web of `a.exe`.
+        if windows && raw_seg.contains(':') {
+            return Err(RustyRarError::UnsafePath {
+                entry: raw.to_owned(),
+                reason: format!("':' in '{raw_seg}' is forbidden on Windows"),
+            });
+        }
+    }
+
+    Ok(clean_parts.join("/"))
+}
+
 /// Marks that change the direction of the text after them (embeddings, overrides and isolates).
 /// They are invisible: `invoice\u{202E}fdp.exe` is shown as `invoiceexe.pdf`. The plain marks
 /// U+200E, U+200F and U+061C occur in normal Arabic and Hebrew names and cannot do this.
@@ -239,34 +272,18 @@ pub fn visible_name(name: &str) -> Cow<'_, str> {
     Cow::Owned(out)
 }
 
-fn is_windows_reserved_name(segment: &str) -> bool {
-    let stem = segment.split('.').next().unwrap_or(segment);
+/// Whether Windows keeps this name for a device, whatever comes after a `.`.
+pub(crate) fn is_windows_reserved_name(segment: &str) -> bool {
+    // Windows ignores spaces at the end.
+    let stem = segment.split('.').next().unwrap_or(segment).trim_end_matches(' ');
     let upper = stem.to_ascii_uppercase();
-    matches!(
-        upper.as_str(),
-        "CON"
-            | "PRN"
-            | "AUX"
-            | "NUL"
-            | "COM1"
-            | "COM2"
-            | "COM3"
-            | "COM4"
-            | "COM5"
-            | "COM6"
-            | "COM7"
-            | "COM8"
-            | "COM9"
-            | "LPT1"
-            | "LPT2"
-            | "LPT3"
-            | "LPT4"
-            | "LPT5"
-            | "LPT6"
-            | "LPT7"
-            | "LPT8"
-            | "LPT9"
-    )
+    if matches!(upper.as_str(), "CON" | "PRN" | "AUX" | "NUL" | "CONIN$" | "CONOUT$") {
+        return true;
+    }
+    let number = upper.strip_prefix("COM").or_else(|| upper.strip_prefix("LPT"));
+    let mut number = number.unwrap_or_default().chars();
+    // Windows takes these small digits for the others.
+    matches!((number.next(), number.next()), (Some('1'..='9' | '¹' | '²' | '³'), None))
 }
 
 #[cfg(test)]
@@ -283,11 +300,9 @@ mod tests {
             assert_eq!(visible_name(plain), plain);
         }
     }
-    use tempfile::TempDir;
 
     #[test]
     fn rejects_zip_slip_variants() {
-        let dir = TempDir::new().unwrap();
         let bad_cases = [
             "../evil.txt",
             "a/../../evil.txt",
@@ -296,32 +311,40 @@ mod tests {
             "C:\\Users\\victim\\bad.txt",
             "D:relative_drive.txt",
             "//server/share/file.txt",
-            "dir/CON.txt",
-            "nul",
             "foo\0bar.txt",
         ];
         for bad in bad_cases {
-            let res = sanitize_extract_path(dir.path(), bad);
+            let res = clean_entry_path(bad);
             assert!(res.is_err(), "expected Zip-Slip rejection for '{bad}'");
         }
     }
 
+    /// On Windows, `C:evil.txt` anywhere in a name replaces the whole path when it is joined.
     #[test]
-    fn a_colon_is_only_rejected_where_it_names_a_stream() {
-        let dir = TempDir::new().unwrap();
-        for name in ["a.exe:Zone.Identifier", "docs/a.exe::$DATA", "docs:x/a.txt"] {
-            assert_eq!(sanitize_extract_path(dir.path(), name).is_err(), cfg!(windows), "{name}");
+    fn colon_in_any_segment_is_unsafe_on_windows_only() {
+        for name in ["ab:c", "a/C:evil.txt", "./C:/evil.txt", "a\\C:evil.txt", "a/file.txt:stream", "a.exe:Zone.Identifier", "docs/a.exe::$DATA"] {
+            let res = normalize_for(name, true);
+            assert!(matches!(res, Err(RustyRarError::UnsafePath { .. })), "'{name}' on Windows");
+            assert!(normalize_for(name, false).is_ok(), "'{name}' elsewhere");
+        }
+        assert_eq!(normalize_for("a/plain.txt", true).unwrap(), "a/plain.txt");
+    }
+
+    #[test]
+    fn names_of_windows_devices_are_known_but_not_unsafe() {
+        for name in ["CON", "nul.txt", "aux.c", "Prn.tar.gz", "com1", "LPT9.x", "COM²", "nul .x", "conin$"] {
+            assert!(is_windows_reserved_name(name), "{name}");
+            assert_eq!(clean_entry_path(&format!("d/{name}")).unwrap(), format!("d/{name}"));
+        }
+        for name in ["console", "com", "com0", "com10", "lpt", "a.con", "auxiliary", "nul-", "", "²"] {
+            assert!(!is_windows_reserved_name(name), "{name}");
         }
     }
 
     #[test]
     fn accepts_safe_nested_paths() {
-        let dir = TempDir::new().unwrap();
-        let ok = sanitize_extract_path(dir.path(), "./crates/core/src/lib.rs").unwrap();
-        assert!(ok.starts_with(dir.path()));
-        assert!(ok.ends_with(Path::new("crates").join("core").join("src").join("lib.rs")));
-
-        let win_sep = sanitize_extract_path(dir.path(), "docs\\readme.md").unwrap();
-        assert!(win_sep.ends_with(Path::new("docs").join("readme.md")));
+        let clean = |raw| clean_entry_path(raw).unwrap();
+        assert_eq!(clean("./crates/core/src/lib.rs"), "crates/core/src/lib.rs");
+        assert_eq!(clean("docs\\readme.md"), "docs/readme.md");
     }
 }

@@ -402,6 +402,7 @@ pub fn test_tar(
                 bytes_verified: bytes,
                 elapsed_ms: tracker.elapsed().as_millis() as u64,
                 ok: true,
+                skipped: Vec::new(),
             });
         }
         ArchiveFormat::Tar => test_tar_stream(
@@ -463,6 +464,7 @@ fn test_tar_stream<R: Read>(
         bytes_verified: bytes,
         elapsed_ms: tracker.elapsed().as_millis() as u64,
         ok: true,
+        skipped: Vec::new(),
     })
 }
 

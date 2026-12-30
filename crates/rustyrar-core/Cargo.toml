@@ -31,5 +31,12 @@ libc = "0.2"
 [target.'cfg(windows)'.dependencies]
 windows-sys = { version = "0.59", features = ["Win32_Globalization"] }
 
+[target.'cfg(target_os = "macos")'.dependencies]
+xattr = "1"
+
 [dev-dependencies]
 serde_json.workspace = true
+
+# `RUSTFLAGS="--cfg path_ids" cargo test` runs the way files are identified on Windows.
+[lints.rust]
+unexpected_cfgs = { level = "warn", check-cfg = ["cfg(path_ids)"] }

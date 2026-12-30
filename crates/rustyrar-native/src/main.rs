@@ -5074,6 +5074,9 @@ mod followup_tests {
             encrypted: false,
             method: None,
             crc32: None,
+            size_unknown: false,
+            link_kind: None,
+            link_target: None,
         }
     }
 
@@ -5144,6 +5147,9 @@ mod dir_view_tests {
             encrypted: false,
             parent: String::new(),
             crc32: None,
+            size_unknown: false,
+            link_kind: None,
+            link_target: None,
         }
     }
 
@@ -5367,6 +5373,10 @@ mod zip_bomb_tests {
             has_encrypted_entries: false,
             name_encoding: None,
             entries: Vec::new(),
+            sizes_incomplete: false,
+            unsafe_entries: Vec::new(),
+            unsafe_entry_count: 0,
+            size_hint: None,
         }
     }
 

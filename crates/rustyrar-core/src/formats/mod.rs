@@ -9,13 +9,14 @@ pub mod zstd_fmt;
 use std::collections::{HashMap, HashSet};
 use std::ffi::OsStr;
 use std::fs::{self, File};
-use std::io::{self, Read};
+use std::io::{self, Read, Seek, SeekFrom};
 use std::path::{Path, PathBuf};
-use std::time::{Duration, SystemTime};
+use std::time::{Duration, Instant, SystemTime};
 use walkdir::WalkDir;
 
+use crate::extract_out::Extractor;
+use crate::model::{ArchiveEntry, ArchiveFormat, ArchiveListing, LinkKind, SkippedEntry};
 use crate::progress::CancelToken;
-use crate::model::{ArchiveEntry, ArchiveFormat, ArchiveListing, SkippedEntry};
 use crate::security::normalize_archive_entry_path;
 use crate::volume::{VolumeSet, old_archive};
 use crate::RustyRarError;
@@ -52,6 +53,35 @@ impl Drop for PartialFileGuard {
             }
         }
     }
+}
+
+/// Reported with the name of the archive.
+pub(crate) const EXTRA_DATA: &str = "extra data after the end of the archive was ignored";
+/// Some programs, mostly old ones, write a TAR like that, so it is no error.
+pub(crate) const NO_END_MARK: &str = "the archive has no end mark; it may be cut off after this point, \
+     or it was made by a program that writes none";
+
+/// How an archive ends, where that is worth a note.
+#[derive(Debug, Default, Clone, Copy)]
+pub(crate) struct Ending {
+    /// There is other data after the end.
+    pub extra_data: bool,
+    /// The TAR ends exactly between two entries, without the block of zeros that tells its end.
+    pub no_end_mark: bool,
+}
+
+impl Ending {
+    /// The notes, for an extraction and a test.
+    pub fn notes(self, archive: &Path) -> Vec<SkippedEntry> {
+        let notes = [(self.no_end_mark, NO_END_MARK), (self.extra_data, EXTRA_DATA)];
+        notes.iter().filter(|(is_so, _)| *is_so).map(|(_, text)| archive_note(archive, text)).collect()
+    }
+}
+
+/// A note about the whole archive.
+pub(crate) fn archive_note(archive: &Path, reason: &str) -> SkippedEntry {
+    let name = archive.file_name().unwrap_or_default().to_string_lossy();
+    SkippedEntry { path: name.into_owned(), reason: reason.to_owned() }
 }
 
 /// Source item collected from disk for archiving.
@@ -403,6 +433,9 @@ pub fn make_entry(
         encrypted,
         method,
         crc32,
+        size_unknown: false,
+        link_kind: None,
+        link_target: None,
     })
 }
 
@@ -433,8 +466,10 @@ pub fn build_listing_from_volumes(
     let mut total_compressed = 0u64;
     let mut folder_count = 0usize;
     let mut has_encrypted_entries = false;
+    let mut sizes_incomplete = false;
 
     for e in &entries {
+        sizes_incomplete |= e.size_unknown;
         if e.is_dir {
             folder_count += 1;
         } else {
@@ -468,9 +503,192 @@ pub fn build_listing_from_volumes(
         entry_count,
         folder_count,
         has_encrypted_entries,
-        name_encoding: None,
         entries,
+        sizes_incomplete,
+        unsafe_entries: Vec::new(),
+        unsafe_entry_count: 0,
+        size_hint: None,
+        name_encoding: None,
     })
+}
+
+/// The name of the only file in the archive at `path`, which stores none: that of the archive without
+/// one of these endings, in any case. If it has none of them, or nothing else, it gets another one.
+pub(crate) fn name_without_ending(path: &Path, endings: &[&str]) -> String {
+    let name = path.file_name().unwrap_or_default().to_string_lossy();
+    let rest = endings.iter().find_map(|ending| {
+        let at = name.len().checked_sub(ending.len() + 1).filter(|at| *at > 0)?;
+        let (rest, end) = name.split_at_checked(at)?;
+        (end.starts_with('.') && end[1..].eq_ignore_ascii_case(ending)).then_some(rest)
+    });
+    rest.map_or_else(|| format!("{name}.out"), str::to_owned)
+}
+
+/// The longest path or link target that is accepted, where the names in an archive are not simply as
+/// long as they are in the file: they are compressed, or used several times. No system allows more.
+pub(crate) const MAX_NAME: usize = 64 * 1024;
+
+/// Counts all paths and link targets that are read in one run.
+pub(crate) struct Names {
+    format: ArchiveFormat,
+    /// `None` if the run keeps none of them.
+    left: Option<usize>,
+}
+
+impl Names {
+    /// Enough for a million entries with paths of 100 bytes. They are kept up to four times.
+    const MAX_TOTAL: usize = 128 << 20;
+
+    /// For a run that keeps the names in memory, like a listing. Any other run only has the limit for
+    /// each of them, so that it can extract or test an archive of any size.
+    pub fn new(format: ArchiveFormat, are_kept: bool) -> Self {
+        Self { format, left: are_kept.then_some(Self::MAX_TOTAL) }
+    }
+
+    /// Count one before it is kept.
+    pub fn add(&mut self, len: usize) -> Result<(), RustyRarError> {
+        if len > MAX_NAME {
+            return Err(Self::too_long(self.format));
+        }
+        let Some(left) = &mut self.left else { return Ok(()) };
+        *left = left.checked_sub(len).ok_or_else(|| {
+            let (label, most) = (self.format.label(), Self::MAX_TOTAL >> 20);
+            RustyRarError::UnsupportedFormat(format!("{label} with more than {most} MB of names"))
+        })?;
+        Ok(())
+    }
+
+    pub fn too_long(format: ArchiveFormat) -> RustyRarError {
+        let (label, most) = (format.label(), MAX_NAME >> 10);
+        RustyRarError::UnsupportedFormat(format!(
+            "{label} with a path or link target of more than {most} KB"
+        ))
+    }
+}
+
+/// Longer than any system allows for the target of a link.
+pub(crate) const MAX_LINK_TARGET: usize = 64 * 1024;
+
+/// What kind of link an entry is, and where it leads, if that is known.
+pub(crate) type Link = (LinkKind, Option<String>);
+
+/// What may still be spent in one listing on link targets that are stored as content. An archive can
+/// make each of them expensive, also with entries that share their data.
+pub(crate) struct TargetBudget {
+    /// In bytes, about as many as are unpacked. Mostly this decides, so that the result is always the
+    /// same.
+    work: u64,
+    /// Only for slow disks and strange archives.
+    time: Duration,
+}
+
+impl TargetBudget {
+    /// This takes a fraction of a second, if more is spent for packed data that takes longer than its
+    /// content: small blocks of Zstandard with their own tables would take 3 s.
+    const WORK: u64 = 32 << 20;
+    const TIME: Duration = Duration::from_secs(10);
+    /// What some decoders do to give even one byte: BZip2 unpacks a block of up to 900,000 bytes, and
+    /// PPMd fills its memory, for which the archive names the size.
+    pub const SLOW_START: u64 = 1 << 20;
+
+    pub fn new() -> Self {
+        Self { work: Self::WORK, time: Self::TIME }
+    }
+
+    /// How much work can still be done.
+    pub fn left(&self) -> u64 {
+        if self.time.is_zero() { 0 } else { self.work }
+    }
+
+    pub fn spend(&mut self, work: u64) {
+        self.work = self.work.saturating_sub(work);
+    }
+
+    /// Do something, and count the time that it takes.
+    pub fn time<T>(&mut self, work: impl FnOnce() -> T) -> T {
+        let started = Instant::now();
+        let result = work();
+        self.time = self.time.saturating_sub(started.elapsed());
+        result
+    }
+}
+
+/// Collects the entries of a listing, and apart from them the unsafe paths.
+#[derive(Default)]
+pub(crate) struct Listed {
+    entries: Vec<ArchiveEntry>,
+    unsafe_entries: Vec<String>,
+    unsafe_entry_count: usize,
+    /// The length of all link targets.
+    targets_len: usize,
+    /// Whether they have become too long together. Then all others are left out.
+    has_all_targets: bool,
+}
+
+impl Listed {
+    /// The clean path of an entry. `None` if it is not to be listed: the path is empty, or unsafe,
+    /// which is noted.
+    pub fn path(&mut self, raw: &str) -> Option<String> {
+        const MAX_PATHS: usize = 1000;
+        if let Ok(path) = normalize_archive_entry_path(raw) {
+            return Some(path).filter(|path| !path.is_empty());
+        }
+        if self.unsafe_entries.len() < MAX_PATHS {
+            self.unsafe_entries.push(shortened(raw));
+        }
+        self.unsafe_entry_count += 1;
+        None
+    }
+
+    /// Whether the target of another link would be kept.
+    pub fn takes_targets(&self) -> bool {
+        !self.has_all_targets
+    }
+
+    pub fn push(&mut self, mut entry: ArchiveEntry, size_unknown: bool, link: Option<Link>) {
+        // Enough for 100,000 links with ordinary targets.
+        const MAX_TARGETS: usize = 16 << 20;
+        entry.size_unknown = size_unknown;
+        if size_unknown {
+            entry.ratio = None;
+        }
+        if let Some((kind, target)) = link {
+            entry.link_kind = Some(kind);
+            let target = target.filter(|to| !to.is_empty() && to.len() <= MAX_LINK_TARGET);
+            if let Some(target) = target {
+                self.has_all_targets |= self.targets_len + target.len() > MAX_TARGETS;
+                if self.takes_targets() {
+                    self.targets_len += target.len();
+                    entry.link_target = Some(target);
+                }
+            }
+        }
+        self.entries.push(entry);
+    }
+
+    pub fn finish(
+        self,
+        vol_set: &VolumeSet,
+        format: ArchiveFormat,
+    ) -> Result<ArchiveListing, RustyRarError> {
+        Ok(ArchiveListing {
+            unsafe_entries: self.unsafe_entries,
+            unsafe_entry_count: self.unsafe_entry_count,
+            ..build_listing_from_volumes(vol_set, format, self.entries)?
+        })
+    }
+}
+
+/// A path to show. A very long one, which a TAR can have, loses its middle.
+fn shortened(path: &str) -> String {
+    /// How much is kept at each end.
+    const PART: usize = 512;
+    if path.len() <= 2 * PART {
+        return path.to_owned();
+    }
+    let start = path.floor_char_boundary(PART);
+    let end = path.ceil_char_boundary(path.len() - PART);
+    format!("{}…{}", &path[..start], &path[end..])
 }
 
 /// Check if an entry path matches any selected entry or folder prefix.
@@ -489,7 +707,188 @@ pub fn format_unix_timestamp(secs: u64) -> Option<String> {
         .map(|dt| dt.format("%Y-%m-%d %H:%M:%S").to_string())
 }
 
-/// 7Z counts time in steps of 100 ns since 1601.
+/// What an I/O error from reading an archive means.
+pub(crate) enum ReadProblem {
+    /// The content of the archive is broken.
+    Damage,
+    /// The archive needs more than there is here. The text says what.
+    Unsupported(String),
+    /// A file or disk cannot be read.
+    Disk,
+}
+
+/// The decoders report damage as I/O errors too, but of a few kinds, and without a code of the
+/// system.
+pub(crate) fn read_problem(error: &io::Error) -> ReadProblem {
+    use io::ErrorKind::{InvalidData, InvalidInput, Other, OutOfMemory, UnexpectedEof, Unsupported};
+    use zstd::zstd_safe::zstd_sys::ZSTD_ErrorCode;
+
+    let mut error = error;
+    loop {
+        if error.raw_os_error().is_some() {
+            return ReadProblem::Disk;
+        }
+        let Some(inner) = error.get_ref() else { break };
+        if let Some(e) = inner.downcast_ref::<zstd::Error>()
+            && e.is(ZSTD_ErrorCode::ZSTD_error_frameParameter_windowTooLarge)
+        {
+            let text = "Zstandard that needs more than 128 MB of memory";
+            return ReadProblem::Unsupported(text.to_owned());
+        }
+        // The `tar` crate puts its own error around that of the reader below.
+        match inner.source().and_then(|e| e.downcast_ref()) {
+            Some(cause) => error = cause,
+            None => break,
+        }
+    }
+    match error.kind() {
+        OutOfMemory => ReadProblem::Unsupported("it needs more memory than is available".to_owned()),
+        Unsupported => ReadProblem::Unsupported(error.to_string()),
+        InvalidData | InvalidInput | Other | UnexpectedEof => ReadProblem::Damage,
+        _ => ReadProblem::Disk,
+    }
+}
+
+/// Turn an I/O error from reading an archive into ours. Not for errors from writing the output,
+/// which can look the same.
+pub(crate) fn reading_error(error: io::Error) -> RustyRarError {
+    match from_io(error) {
+        RustyRarError::Io(e) => match read_problem(&e) {
+            ReadProblem::Damage => RustyRarError::Damaged(RustyRarError::Io(e).to_string()),
+            ReadProblem::Unsupported(what) => RustyRarError::UnsupportedFormat(what),
+            ReadProblem::Disk => RustyRarError::Io(e),
+        },
+        other => other,
+    }
+}
+
+/// Take back the error that a reader below passed on as an I/O error.
+pub(crate) fn from_io(error: io::Error) -> RustyRarError {
+    error.downcast::<RustyRarError>().unwrap_or_else(RustyRarError::from)
+}
+
+/// Data from an archive, to be copied to an output. Its errors are those of `reading_error`, and
+/// `from_io` takes them back.
+pub(crate) struct ArchiveData<R>(pub R);
+
+impl<R: Read> Read for ArchiveData<R> {
+    fn read(&mut self, buf: &mut [u8]) -> io::Result<usize> {
+        self.0.read(buf).map_err(|e| match e.kind() {
+            io::ErrorKind::Interrupted => e,
+            _ => io::Error::other(reading_error(e)),
+        })
+    }
+}
+
+/// Fails once the operation is cancelled, and waits while it is paused. `from_io` takes the error
+/// back.
+pub(crate) struct Cancellable<'a, R> {
+    inner: R,
+    cancel: &'a CancelToken,
+}
+
+impl<'a, R> Cancellable<'a, R> {
+    pub fn new(inner: R, cancel: &'a CancelToken) -> Self {
+        Self { inner, cancel }
+    }
+}
+
+impl<R: Read> Read for Cancellable<'_, R> {
+    fn read(&mut self, buf: &mut [u8]) -> io::Result<usize> {
+        self.cancel.check().map_err(io::Error::other)?;
+        self.inner.read(buf)
+    }
+}
+
+impl<R: Seek> Seek for Cancellable<'_, R> {
+    fn seek(&mut self, to: SeekFrom) -> io::Result<u64> {
+        self.inner.seek(to)
+    }
+}
+
+/// Reads the data of an entry and fails if it ends before `left` bytes. Some libraries take an
+/// archive that is cut off for the end of the entry.
+pub(crate) struct WholeEntry<R> {
+    inner: R,
+    left: u64,
+}
+
+impl<R> WholeEntry<R> {
+    pub fn new(inner: R, size: u64) -> Self {
+        Self { inner, left: size }
+    }
+}
+
+impl<R: Read> Read for WholeEntry<R> {
+    fn read(&mut self, buf: &mut [u8]) -> io::Result<usize> {
+        let n = self.inner.read(buf)?;
+        if n == 0 && !buf.is_empty() && self.left > 0 {
+            return Err(io::ErrorKind::UnexpectedEof.into());
+        }
+        self.left = self.left.saturating_sub(n as u64);
+        Ok(n)
+    }
+}
+
+/// Whether to make a link of an entry with this Unix mode. ZIP and 7Z store the target of a link
+/// as its content, and other systems get that content as a file.
+pub(crate) fn is_symlink_mode(mode: Option<u32>) -> bool {
+    cfg!(unix) && mode.is_some_and(|m| m & 0o170000 == 0o120000)
+}
+
+/// The content of a symbolic link entry: its target. `None` if it cannot be one.
+pub(crate) fn read_link_target(mut reader: impl Read) -> io::Result<Option<String>> {
+    let mut target = Vec::new();
+    reader.by_ref().take(MAX_LINK_TARGET as u64 + 1).read_to_end(&mut target)?;
+    if target.len() > MAX_LINK_TARGET {
+        return Ok(None);
+    }
+    Ok(String::from_utf8(target).ok())
+}
+
+/// Add a symbolic link with the result of `read_link_target`.
+pub(crate) fn add_symlink(
+    ex: &Extractor<'_>,
+    raw: &str,
+    target: Option<String>,
+) -> Result<(), RustyRarError> {
+    match target {
+        Some(target) => ex.symlink(raw, &target),
+        None => ex.skip(raw, "its link target is not a valid path"),
+    }
+}
+
+/// How much content has to match its checksums to show that a password is right. The checksum of
+/// a single byte matches by chance for one wrong password in 256.
+pub(crate) const PASSWORD_CHECK_LEN: u64 = 8;
+
+/// An entry can have another password than the rest. So when one refuses the password, other
+/// requested ones can still prove it. This many refusals are paid for, as mostly the password is
+/// just wrong. Only those count that cost something: content that was read, or a key that was made
+/// for it. A refusal that the format gives for nearly nothing, like a ZIP when an entry is opened,
+/// never counts, so there every requested entry is asked.
+pub(crate) const MAX_REFUSALS: usize = 8;
+
+/// The rule for an entry that refuses the password. `proved` tells how much content of entries in
+/// the same request has matched its checksums. If that proves the password, another one would not
+/// help the whole request, and it is the error of `entry_refused`. Else the user is asked again.
+pub(crate) fn refusal(format: &str, proved: u64) -> RustyRarError {
+    if proved >= PASSWORD_CHECK_LEN {
+        entry_refused(format)
+    } else {
+        RustyRarError::InvalidPassword
+    }
+}
+
+/// For an entry that refuses a password that others in the same request have proved. This is no
+/// `InvalidPassword`, see `refusal`.
+pub(crate) fn entry_refused(format: &str) -> RustyRarError {
+    RustyRarError::Damaged(format!(
+        "{format} archive error: an encrypted entry is damaged, or has another password"
+    ))
+}
+
+/// 7Z and RAR count time in steps of 100 ns since 1601.
 pub(crate) fn from_windows_time(ticks: u64) -> Option<SystemTime> {
     const UNIX_EPOCH_SECS: u64 = 11_644_473_600;
     let since_1601 = Duration::new(ticks / 10_000_000, (ticks % 10_000_000) as u32 * 100);
@@ -504,6 +903,24 @@ mod tests {
     use std::ffi::OsStr;
     use std::io::Write;
     use std::os::unix::ffi::OsStrExt;
+
+    #[test]
+    fn names_have_a_limit() {
+        let mut names = Names::new(ArchiveFormat::SevenZ, true);
+        // An honest archive with a million entries, and then as much as is left.
+        (0..1_000_000).for_each(|_| names.add(100).unwrap());
+        (0..522).for_each(|_| names.add(MAX_NAME).unwrap());
+        let left = names.left.unwrap();
+        assert!(left < MAX_NAME && names.add(left + 1).is_err());
+        assert!(names.add(left).is_ok() && names.add(0).is_ok());
+        assert!(names.add(1).unwrap_err().to_string().contains("7Z with more than 128 MB of names"));
+        assert!(Names::new(ArchiveFormat::Tar, true).add(MAX_NAME + 1).is_err());
+
+        // What is not kept has no limit, but each one still has.
+        let mut names = Names::new(ArchiveFormat::Tar, false);
+        (0..3000).for_each(|_| names.add(MAX_NAME).unwrap());
+        assert!(names.add(MAX_NAME + 1).unwrap_err().to_string().contains("more than 64 KB"));
+    }
 
     /// An opened file with 100 bytes, and its path to write to.
     fn input() -> (tempfile::TempDir, PathBuf, InputFile) {
