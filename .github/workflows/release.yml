@@ -83,6 +83,7 @@ jobs:
           path: |
             target/release/RustyRAR-v${{ steps.version.outputs.version }}-windows-x64-setup.exe
             target/release/RustyRAR-windows-x64-setup.exe
+            target/release/rustyrar.exe
           if-no-files-found: error
 
   gate-macos:
