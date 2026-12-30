@@ -1690,6 +1690,7 @@ impl RustyRarApp {
     }
 
     fn create_rar_external(
+        lang: Language,
         rar_exe: &std::path::Path,
         inputs: &[PathBuf],
         output_path: &std::path::Path,
@@ -1723,7 +1724,7 @@ impl RustyRarApp {
         }
         let out = cmd
             .output()
-            .map_err(|e| format!("Failed to launch Rar.exe: {e}"))?;
+            .map_err(|e| i18n::trf(lang, "Failed to launch Rar.exe: {}", &[&e.to_string()]))?;
         if !out.status.success() {
             let err_txt = String::from_utf8_lossy(&out.stderr);
             let std_txt = String::from_utf8_lossy(&out.stdout);
@@ -1732,10 +1733,13 @@ impl RustyRarApp {
             } else {
                 std_txt.trim()
             };
-            return Err(format!(
+            return Err(i18n::trf(
+                lang,
                 "Rar.exe failed (exit {}): {}",
-                out.status.code().unwrap_or(-1),
-                detail.lines().last().unwrap_or("unknown error")
+                &[
+                    &out.status.code().unwrap_or(-1).to_string(),
+                    detail.lines().last().unwrap_or(i18n::tr(lang, "unknown error")),
+                ],
             ));
         }
         let resolved_out = if volume_size.is_some() && !output_path.is_file() {
@@ -1823,6 +1827,7 @@ impl RustyRarApp {
             let res = if format == ArchiveFormat::Rar {
                 match rar_exe {
                     Some(exe) if exe.is_file() => Self::create_rar_external(
+                        lang,
                         &exe,
                         &inputs,
                         &output_path,
@@ -1830,7 +1835,7 @@ impl RustyRarApp {
                         password.as_deref(),
                         volume_size,
                     ),
-                    _ => Err("External Rar.exe not configured. Set its path in Settings.".to_owned()),
+                    _ => Err(i18n::tr(lang, "External Rar.exe not configured. Set its path in Settings.").to_owned()),
                 }
             } else {
                 let tracker = Self::make_tracker("create", shared.clone());
@@ -1893,7 +1898,8 @@ impl RustyRarApp {
             };
             if let Err(e) = res {
                 return Err(format!(
-                    "{DELETE_FAILED}: {}: {e}",
+                    "{}: {}: {e}",
+                    i18n::tr(lang, DELETE_FAILED),
                     p.display()
                 ));
             }
@@ -2008,7 +2014,7 @@ impl RustyRarApp {
                     let kept = i18n::tr_ui(self.language, SOURCE_KEPT);
                     let mut warning = None;
                     let msg = match res {
-                        OpResult::Create(Err(e)) if e == kept || e.starts_with(DELETE_FAILED) => e,
+                        OpResult::Create(Err(e)) if e == kept || e.starts_with(i18n::tr(self.language, DELETE_FAILED)) => e,
                         OpResult::Extract(_, unmarked) => {
                             warning = unmarked_warning(self.language, unmarked);
                             add_warning(i18n::tr_ui(self.language, "Operation cancelled").to_owned(), warning.clone())
@@ -2188,7 +2194,7 @@ impl RustyRarApp {
         let lang = self.language;
         let asking = self.password_prompt.is_some();
         let cancelled = self.cancel.is_cancelled();
-        let failed = had_error && !asking && (!cancelled || status.starts_with(DELETE_FAILED));
+        let failed = had_error && !asking && (!cancelled || status.starts_with(i18n::tr(lang, DELETE_FAILED)));
         let paused = busy && self.cancel.is_paused();
 
         // Close by itself after a success. On an error, a warning or a cancel the window stays open,
@@ -4079,7 +4085,14 @@ impl RustyRarApp {
             SplitPreset::Gb4 => Ok(Some(4 * 1024 * 1024 * 1024)),
             SplitPreset::Custom => rustyrar_core::parse_volume_size(&self.create_split_custom)
                 .map(Some)
-                .map_err(|e| e.to_string()),
+                .map_err(|e| match self.language {
+                    Language::ZhHant | Language::ZhHans => i18n::tr(
+                        self.language,
+                        "Invalid volume size. Enter a size of at least 4 KB, such as 100M or 1.5G.",
+                    )
+                    .to_owned(),
+                    _ => e.to_string(),
+                }),
         }
     }
 
