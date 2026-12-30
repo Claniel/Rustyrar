@@ -53,7 +53,7 @@ fn list(
     let volumes = resolve_volume_set(archive_path)?;
     let result = match format {
         ArchiveFormat::Zip => zip_fmt::list_zip(archive_path, password, encoding, cancel),
-        ArchiveFormat::SevenZ => sevenz_fmt::list_7z(archive_path, password),
+        ArchiveFormat::SevenZ => sevenz_fmt::list_7z(archive_path, password, cancel),
         ArchiveFormat::Rar => rar_fmt::list_rar(archive_path, password),
         ArchiveFormat::Tar | ArchiveFormat::TarGz | ArchiveFormat::TarZst | ArchiveFormat::Gz => {
             tar_fmt::list_tar(archive_path, format, cancel)
@@ -143,7 +143,7 @@ pub fn extract_archive(
     let format = detect_format(&opts.archive_path)?;
     if matches!(
         format,
-        ArchiveFormat::Tar | ArchiveFormat::TarGz | ArchiveFormat::TarZst | ArchiveFormat::Gz | ArchiveFormat::Zst | ArchiveFormat::Zip
+        ArchiveFormat::Tar | ArchiveFormat::TarGz | ArchiveFormat::TarZst | ArchiveFormat::Gz | ArchiveFormat::Zst | ArchiveFormat::Zip | ArchiveFormat::SevenZ
     ) {
         return extract_archive_with(opts, threads, tracker, cancel, None);
     }
@@ -154,16 +154,6 @@ pub fn extract_archive(
         .unwrap_or_default();
 
     let result = match format {
-        ArchiveFormat::SevenZ => sevenz_fmt::extract_7z(
-            &opts.archive_path,
-            &dest_dir,
-            pw,
-            &opts.selected_entries,
-            opts.overwrite,
-            &mark,
-            tracker,
-            cancel,
-        ),
         ArchiveFormat::Rar => rar_fmt::extract_rar(
             &opts.archive_path,
             &dest_dir,
@@ -235,6 +225,7 @@ fn extract_into<'a>(
     ex.add_volumes(&volumes.volumes);
     let result = match format {
         ArchiveFormat::Zip => zip_fmt::extract_zip(path, pw, encoding, selected, threads, &ex),
+        ArchiveFormat::SevenZ => sevenz_fmt::extract_7z(path, pw, selected, &ex),
         ArchiveFormat::Tar | ArchiveFormat::TarGz | ArchiveFormat::TarZst | ArchiveFormat::Gz => {
             tar_fmt::extract_tar(path, format, selected, &ex)
         }

@@ -1,6 +1,7 @@
 mod add;
 pub mod rar_fmt;
 pub mod sevenz_fmt;
+pub mod sevenz_plan;
 mod tar_entries;
 pub mod tar_fmt;
 mod tar_sparse;
