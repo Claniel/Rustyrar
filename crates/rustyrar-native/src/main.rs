@@ -531,6 +531,8 @@ fn merge_split_paths(raw: Vec<PathBuf>) -> Vec<PathBuf> {
 const SOURCE_KEPT: &str = "Archive created. The original files were not deleted.";
 const DELETE_FAILED: &str = "Archive created, but the source was not deleted";
 const DELETE_STOPPED: &str = "Archive created, but only a part of the original files was deleted";
+/// Start of an extraction error that names files that are not where they were.
+const LEFT_FILES: &str = "Some files were left behind";
 
 /// Whether "compress and delete" has to keep the source: why, or `None` if it can go.
 fn source_kept(skipped: &[SkippedEntry], cancel: &CancelToken, lang: Language) -> Option<String> {
@@ -541,6 +543,15 @@ fn source_kept(skipped: &[SkippedEntry], cancel: &CancelToken, lang: Language) -
     }
 }
 
+/// What to show for an error after the user has cancelled.
+fn after_cancel(error: String, lang: Language) -> String {
+    // A cancel can arrive when the archive is already complete.
+    if error == i18n::tr_ui(lang, SOURCE_KEPT) || stays_visible(&error, lang) {
+        return error;
+    }
+    i18n::tr_ui(lang, "Operation cancelled")
+}
+
 /// Whether this is an error that the quick window shows as one also after a cancel.
 fn stays_visible(message: &str, lang: Language) -> bool {
     // With the reason why the source was kept.
@@ -548,6 +559,14 @@ fn stays_visible(message: &str, lang: Language) -> bool {
     kept.is_some_and(|notes| !notes.is_empty())
         || message.starts_with(i18n::tr(lang, DELETE_FAILED))
         || message.starts_with(DELETE_STOPPED)
+        || message.starts_with(LEFT_FILES)
+}
+
+fn extract_error(error: RustyRarError) -> String {
+    match error {
+        RustyRarError::FilesLeft { .. } => format!("{LEFT_FILES}: {error}"),
+        _ => error.to_string(),
+    }
 }
 
 enum OpResult {
@@ -1459,7 +1478,7 @@ impl RustyRarApp {
                 overwrite,
                 name_encoding,
             };
-            let res = extract_archive(&opts, 0, &tracker, &cancel).map_err(|e| e.to_string());
+            let res = extract_archive(&opts, 0, &tracker, &cancel).map_err(extract_error);
             let mut s = shared.lock().unwrap();
             s.busy = false;
             s.done = true;
@@ -1468,7 +1487,11 @@ impl RustyRarApp {
                 s.progress_pct = 100.0;
             }
             let unmarked = tracker.unmarked_files();
-            let warning = unmarked_warning(lang, unmarked);
+            let skipped = res.as_ref().ok().and_then(|sum| skipped_warning(&sum.skipped));
+            let warning = match (unmarked_warning(lang, unmarked), skipped) {
+                (Some(unmarked), skipped) => Some(add_warning(unmarked, skipped)),
+                (None, skipped) => skipped,
+            };
             s.has_warning = warning.is_some();
             s.status = match &res {
                 Ok(_) if warning.is_some() => warning.unwrap_or_default(),
@@ -1568,7 +1591,8 @@ impl RustyRarApp {
             if ok {
                 s.progress_pct = 100.0;
                 s.status = i18n::tr_ui(lang, "The files are ready.").to_owned();
-                s.drag_out_files = Some(disk_paths);
+                // An entry that Windows cannot store as a file was skipped.
+                s.drag_out_files = Some(disk_paths.into_iter().filter(|p| p.exists()).collect());
             } else if let Some(e) = err_msg {
                 s.status = e;
             }
@@ -1963,7 +1987,7 @@ impl RustyRarApp {
             };
             // Check the new archive before the source is removed, when asked.
             let res = match (res, test_after) {
-                (Ok(sum), true) => {
+                (Ok(mut sum), true) => {
                     let tracker = ProgressTracker::noop("verify");
                     match test_archive(
                         &sum.output_path,
@@ -1971,7 +1995,10 @@ impl RustyRarApp {
                         &tracker,
                         &cancel,
                     ) {
-                        Ok(_) => Ok(sum),
+                        Ok(tested) => {
+                            sum.skipped.extend(tested.skipped);
+                            Ok(sum)
+                        }
                         Err(e) => Err(i18n::trf(lang, "Archive test failed: {}", &[&e.to_string()])),
                     }
                 }
@@ -2101,7 +2128,10 @@ impl RustyRarApp {
             if res.is_ok() {
                 s.progress_pct = 100.0;
             }
+            let warning = res.as_ref().ok().and_then(|sum| skipped_warning(&sum.skipped));
+            s.has_warning = warning.is_some();
             s.status = match &res {
+                Ok(_) if warning.is_some() => warning.unwrap_or_default(),
                 Ok(sum) => i18n::trf(
                     lang,
                     "Integrity OK: {} files verified ({})",
@@ -2139,20 +2169,20 @@ impl RustyRarApp {
                 OpResult::Extract(Err(_), _) | OpResult::Create(Err(_)) | OpResult::Test(Err(_))
                     if self.cancel.is_cancelled() =>
                 {
-                    // A cancel can arrive when the archive is already complete.
-                    let kept = i18n::tr_ui(self.language, SOURCE_KEPT);
-                    let mut warning = None;
-                    let msg = match res {
-                        OpResult::Create(Err(e)) if e == kept || stays_visible(&e, self.language) => e,
-                        OpResult::Extract(_, unmarked) => {
-                            warning = unmarked_warning(self.language, unmarked);
-                            add_warning(i18n::tr_ui(self.language, "Operation cancelled").to_owned(), warning.clone())
+                    let (error, warning) = match res {
+                        OpResult::Extract(Err(e), unmarked) => {
+                            (e, unmarked_warning(self.language, unmarked))
                         }
-                        _ => i18n::tr_ui(self.language, "Operation cancelled").to_owned(),
+                        OpResult::Create(Err(e)) | OpResult::Test(Err(e)) => (e, None),
+                        _ => return,
                     };
+                    let msg = after_cancel(error, self.language);
+                    // A toast is green, so a warning goes to the error line, and so do files that
+                    // were left. They stay there until they are dismissed.
+                    let is_error = warning.is_some() || msg.starts_with(LEFT_FILES);
+                    let msg = add_warning(msg, warning);
                     self.shared.lock().unwrap().status = msg.clone();
-                    // A toast is green, so a warning goes to the error line.
-                    self.last_error = warning.is_some().then(|| msg.clone());
+                    self.last_error = is_error.then(|| msg.clone());
                     self.toast = Some(msg);
                 }
                 OpResult::Extract(Ok(sum), unmarked) => {
@@ -2165,7 +2195,11 @@ impl RustyRarApp {
                             &format!("{:.2}", sum.elapsed_ms as f64 / 1000.0),
                         ],
                     ));
-                    self.last_error = unmarked_warning(self.language, unmarked);
+                    let skipped = skipped_warning(&sum.skipped);
+                    self.last_error = match unmarked_warning(self.language, unmarked) {
+                        Some(unmarked) => Some(add_warning(unmarked, skipped)),
+                        None => skipped,
+                    };
                 }
                 OpResult::Extract(Err(e), unmarked) => {
                     let retry = self.last_op.take();
@@ -2203,7 +2237,7 @@ impl RustyRarApp {
                         "Integrity OK: {} files verified ({})",
                         &[&sum.files_tested.to_string(), &fmt_bytes(sum.bytes_verified)],
                     ));
-                    self.last_error = None;
+                    self.last_error = skipped_warning(&sum.skipped);
                 }
                 #[cfg(windows)]
                 OpResult::Update(Ok(info)) => {
@@ -5264,6 +5298,33 @@ mod dir_view_tests {
         assert_eq!(rows[0].display_name, "TryLook.app/Contents/Resources/icon.icns");
     }
 
+    /// A file of the user can be under another name after a cancel, and they have to know where.
+    #[test]
+    fn a_cancel_tells_where_files_are() {
+        let shown = |error| after_cancel(extract_error(error), Language::En);
+        assert_eq!(shown(RustyRarError::Cancelled), "Operation cancelled");
+        assert_eq!(shown(RustyRarError::Other("x".to_owned())), "Operation cancelled");
+        let file = rustyrar_core::LeftFile {
+            path: "/d/a".into(),
+            now: Some("/d/a 2".into()),
+            reason: "taken".to_owned(),
+        };
+        // The cancel can also come just after another error.
+        for error in [RustyRarError::Cancelled, RustyRarError::Other("x".to_owned())] {
+            let error = RustyRarError::FilesLeft { error: Box::new(error), files: vec![file.clone()] };
+            let text = shown(error);
+            assert!(text.contains("'/d/a'") && text.contains("'/d/a 2'"), "{text}");
+            assert!(stays_visible(&text, Language::En));
+        }
+        assert!(!stays_visible("Operation cancelled", Language::En));
+        for lang in [Language::En, Language::ZhHant] {
+            let failed = format!("{}: x", i18n::tr(lang, DELETE_FAILED));
+            assert_eq!(after_cancel(failed.clone(), lang), failed);
+            let stopped = format!("{DELETE_STOPPED}: x");
+            assert_eq!(after_cancel(stopped.clone(), lang), stopped);
+        }
+    }
+
     #[test]
     fn filter_finds_disguised_names_as_they_are_shown() {
         let entries = vec![mk("invoice\u{202E}fdp.exe", false, 1), mk("README.md", false, 1)];
@@ -5329,6 +5390,7 @@ mod dir_view_tests {
                     format!("{} pipe: not a regular file (+1)", i18n::tr_ui(lang, SOURCE_KEPT))
                 );
                 assert!(file.exists());
+                assert_eq!(after_cancel(error.clone(), lang), error);
                 assert!(stays_visible(&error, lang));
             }
         }
