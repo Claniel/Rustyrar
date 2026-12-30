@@ -1,11 +1,12 @@
-use std::fs::{self, File};
+use std::fs;
 use std::io::{self, BufReader, BufWriter, Read, Write};
 use std::path::Path;
 use tar::Builder;
 use zstd::zstd_safe::{self, CCtx, CParameter, InBuffer, OutBuffer, SafeResult};
 
 use crate::formats::{
-    build_listing_from_volumes, collect_input_items, make_entry, tar_fmt::write_tar_items,
+    InputFile, Inputs, build_listing_from_volumes, collect_input_items, make_entry,
+    tar_fmt::write_tar_items,
 };
 use crate::model::{
     ArchiveFormat, ArchiveListing, CompressionLevel, OperationSummary, PreviewContent, TestSummary,
@@ -162,16 +163,19 @@ pub fn create_zst(
 
     if !use_tar {
         let src = &inputs[0];
+        let mut input = InputFile::open(src)?;
+        let total = input.size();
+        let name = src.file_name().unwrap_or_default().to_string_lossy().into_owned();
         let mut skipped = Vec::new();
-        let total = fs::metadata(src)?.len();
         tracker.set_totals(1, total);
-        tracker.set_current_file(src.file_name().unwrap_or_default().to_string_lossy());
+        tracker.set_current_file(&name);
 
         let sink = ArchiveSink::create(output_path, volume_size, overwrite)?;
         let mut encoder = Compressor::new(sink, level, worker_count, total, tracker, cancel)?;
 
-        let mut reader = TrackedReader::new(BufReader::new(File::open(src)?), tracker, cancel);
+        let mut reader = TrackedReader::new(BufReader::new(&mut input), tracker, cancel);
         io::copy(&mut reader, &mut encoder)?;
+        input.report_changes(&name, &mut skipped)?;
         tracker.inc_files(1);
         let sink = encoder.finish()?;
         let (final_path, volume_count) = sink.commit(cancel, &mut skipped)?;
@@ -191,8 +195,7 @@ pub fn create_zst(
         });
     }
 
-    let mut skipped = Vec::new();
-    let (items, total_bytes) = collect_input_items(inputs, output_path, volume_size)?;
+    let Inputs { items, total_bytes, mut skipped } = collect_input_items(inputs, output_path, volume_size.is_some())?;
     let file_count = items.iter().filter(|i| !i.is_dir).count() as u64;
     tracker.set_totals(file_count, total_bytes);
 
@@ -200,7 +203,7 @@ pub fn create_zst(
     let encoder = Compressor::new(sink, level, worker_count, total_bytes, tracker, cancel)?;
 
     let mut builder = Builder::new(encoder);
-    write_tar_items(&mut builder, &items, tracker, cancel)?;
+    write_tar_items(&mut builder, &items, &mut skipped, tracker, cancel)?;
     let encoder = builder.into_inner()?;
     let sink = encoder.finish()?;
     let (final_path, volume_count) = sink.commit(cancel, &mut skipped)?;

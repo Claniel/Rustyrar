@@ -254,6 +254,9 @@ pub fn save_with_utf8_names(
 /// are accepted. The archive is rebuilt into a temporary file (existing entries are extracted to
 /// a staging dir, then re-compressed together with the new inputs) and swapped over the original
 /// only on success; on any error or cancellation the original is left untouched.
+///
+/// An archive with links is an error, as they would not come back as links. So is one that cannot be
+/// unpacked completely, such as with two names that are the same on this disk.
 pub fn add_entries_to_archive(
     archive_path: &Path,
     inputs: &[PathBuf],
@@ -282,6 +285,16 @@ pub fn add_entries_to_archive(
         ));
     }
 
+    let link = match format {
+        ArchiveFormat::Zip => zip_fmt::first_link(archive_path)?,
+        _ => sevenz_fmt::first_link(archive_path)?,
+    };
+    if let Some(name) = link {
+        return Err(RustyRarError::UnsupportedFormat(format!(
+            "cannot add entries to an archive with links, such as '{name}'"
+        )));
+    }
+
     let staging = tempfile::Builder::new()
         .prefix("rustyrar-add-")
         .tempdir()
@@ -291,7 +304,7 @@ pub fn add_entries_to_archive(
         target: ExtractTarget::Custom(staging.path().to_path_buf()),
         password: None,
         selected_entries: Vec::new(),
-        overwrite: true,
+        overwrite: false,
         name_encoding: NameEncoding::Utf8,
     };
     extract_archive(
@@ -299,7 +312,15 @@ pub fn add_entries_to_archive(
         0,
         &ProgressTracker::noop("add-stage"),
         &CancelToken::new(),
-    )?;
+    )
+    .map_err(|e| without_folder(e, staging.path()))?;
+    // Several threads unpack a ZIP, and of two files with the same name only one can arrive.
+    if count_files(staging.path())? < listing.entries.iter().filter(|e| !e.is_dir).count() {
+        return Err(RustyRarError::InvalidInput(
+            "cannot add entries to this archive: some of its files have the same name on this disk"
+                .to_owned(),
+        ));
+    }
 
     let mut rebuild_inputs: Vec<PathBuf> = Vec::new();
     for entry in std::fs::read_dir(staging.path())? {
@@ -361,8 +382,30 @@ pub fn add_entries_to_archive(
         }
         Err(err) => {
             let _ = std::fs::remove_file(&tmp_out);
-            Err(err)
+            Err(without_folder(err, staging.path()))
         }
+    }
+}
+
+fn count_files(folder: &Path) -> Result<usize, RustyRarError> {
+    let mut count = 0;
+    for entry in walkdir::WalkDir::new(folder) {
+        let entry = entry.map_err(|e| RustyRarError::Io(e.into()))?;
+        count += usize::from(!entry.file_type().is_dir());
+    }
+    Ok(count)
+}
+
+/// Names files as they are in the archive, and not in the temporary folder that they were unpacked to.
+fn without_folder(error: RustyRarError, folder: &Path) -> RustyRarError {
+    let folder = format!("{}/", folder.display());
+    let shorten = |text: String| text.replace(&folder, "");
+    match error {
+        RustyRarError::InvalidInput(text) => RustyRarError::InvalidInput(shorten(text)),
+        RustyRarError::Io(e) if e.to_string().contains(&folder) => {
+            std::io::Error::new(e.kind(), shorten(e.to_string())).into()
+        }
+        error => error,
     }
 }
 

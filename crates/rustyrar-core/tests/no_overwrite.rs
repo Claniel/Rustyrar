@@ -435,6 +435,71 @@ fn a_volume_after_a_gap_that_appears_during_the_work_is_refused() {
 }
 
 #[test]
+fn an_old_set_survives_a_cancel_and_an_error() {
+    for format in FORMATS {
+        for cancelled in [true, false] {
+            let fx = Fixture::new();
+            let old = write_old(&fx, 5);
+            File::options()
+                .write(true)
+                .open(&fx.input)
+                .unwrap()
+                .set_len(17 << 20)
+                .unwrap();
+            let mut opts = fx.options(format, LARGE_SPLIT);
+            opts.overwrite = true;
+            let cancel = CancelToken::new();
+            let (token, input) = (cancel.clone(), fx.input.clone());
+            let tracker = act_mid_work(move || {
+                if cancelled {
+                    token.cancel();
+                } else {
+                    File::options()
+                        .write(true)
+                        .open(&input)
+                        .unwrap()
+                        .set_len(10)
+                        .unwrap();
+                }
+            });
+            let result = create_archive(&opts, &tracker, &cancel);
+            assert!(result.is_err(), "{format:?}: {result:?}");
+            assert_eq!(matches!(result, Err(RustyRarError::Cancelled)), cancelled);
+            assert!(
+                contents(&fx.out) == old,
+                "{format:?}: {:?}",
+                names_in(&fx.out)
+            );
+        }
+    }
+}
+
+/// The old volumes are still there while the new ones are made.
+#[test]
+fn an_old_set_is_not_packed_into_the_new_one() {
+    let fx = Fixture::new();
+    for format in [
+        ArchiveFormat::Zip,
+        ArchiveFormat::SevenZ,
+        ArchiveFormat::Tar,
+    ] {
+        let opts = CreateOptions {
+            inputs: vec![fx.out.clone()],
+            overwrite: true,
+            ..fx.options(format, SPLIT)
+        };
+        fs::copy(&fx.input, fx.out.join("data")).unwrap();
+        let first = create(&opts).unwrap();
+        let second = create(&opts).unwrap();
+        assert_eq!(
+            (first.files_processed, second.files_processed),
+            (1, 1),
+            "{format:?}"
+        );
+    }
+}
+
+#[test]
 fn a_folder_with_the_name_of_a_volume_fails_before_the_work() {
     let fx = Fixture::new();
     write_old(&fx, 1);

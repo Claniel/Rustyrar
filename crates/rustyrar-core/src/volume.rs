@@ -926,6 +926,17 @@ fn is_there(path: &Path) -> io::Result<bool> {
     }
 }
 
+/// The older archive that a new one at `output_path` replaces: one file, or its volumes.
+pub(crate) fn old_archive(
+    output_path: &Path,
+    split: bool,
+) -> Result<Vec<PathBuf>, RustyRarError> {
+    if split {
+        return old_volumes(&strip_split_output_suffix(output_path));
+    }
+    Ok(vec![output_path.to_owned()])
+}
+
 /// Give old volumes, in order, hidden names beside them. Returns both names of each. They are not
 /// removed on their own, so after a crash they are still there.
 fn move_aside(old: Vec<PathBuf>) -> Result<Vec<(PathBuf, PathBuf)>, RustyRarError> {
