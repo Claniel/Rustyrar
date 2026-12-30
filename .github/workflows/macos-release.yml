@@ -24,7 +24,7 @@ jobs:
           if [ -n "${{ github.event.inputs.tag }}" ]; then
             TAG="${{ github.event.inputs.tag }}"
           else
-            TAG=$(gh release view --json tagName -q .tagName)
+            TAG=$(gh release view --repo "${{ github.repository }}" --json tagName -q .tagName)
           fi
           echo "tag=$TAG" >> "$GITHUB_OUTPUT"
           echo "Target tag: $TAG"
@@ -76,7 +76,7 @@ jobs:
         run: |
           TAG="${{ steps.tag.outputs.tag }}"
           VER="${{ steps.version.outputs.version }}"
-          gh release upload "$TAG" "target/release/RustyRAR-v${VER}-macos-universal.dmg" --clobber
+          gh release upload "$TAG" --repo "${{ github.repository }}" "target/release/RustyRAR-v${VER}-macos-universal.dmg" --clobber
 
       - name: Refresh SHA-256 list
         env:
@@ -84,8 +84,8 @@ jobs:
         run: |
           TAG="${{ steps.tag.outputs.tag }}"
           rm -rf /tmp/relassets && mkdir -p /tmp/relassets
-          gh release download "$TAG" -D /tmp/relassets
+          gh release download "$TAG" --repo "${{ github.repository }}" -D /tmp/relassets
           rm -f /tmp/relassets/SHA256SUMS.txt
           cd /tmp/relassets
           sha256sum * > SHA256SUMS.txt
-          gh release upload "$TAG" SHA256SUMS.txt --clobber
+          gh release upload "$TAG" --repo "${{ github.repository }}" SHA256SUMS.txt --clobber
