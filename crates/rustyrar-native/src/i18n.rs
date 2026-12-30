@@ -3,6 +3,11 @@
 //! The English text is the lookup key. If a language has no entry for a key,
 //! `tr` returns the English text, so a new language can be added step by step.
 
+// This file is also compiled into rustyrar-shell through a `#[path]` module.
+// The path attribute keeps the shaping helper next to this file in both crates.
+#[path = "rtl.rs"]
+mod rtl;
+
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Language {
     En,
@@ -217,7 +222,7 @@ pub fn tr<'a>(lang: Language, key: &'a str) -> &'a str {
 
 /// Translate one UI string for egui. Persian text comes out joined and right-to-left.
 pub fn tr_ui(lang: Language, key: &str) -> String {
-    crate::rtl::display(tr(lang, key)).into_owned()
+    rtl::display(tr(lang, key)).into_owned()
 }
 
 /// Translate `key`, then fill each `{}` with the next value from `args`.
@@ -232,7 +237,7 @@ pub fn trf(lang: Language, key: &str, args: &[&str]) -> String {
         out.push_str(args.get(index).copied().unwrap_or(""));
         out.push_str(tail);
     }
-    crate::rtl::display(&out).into_owned()
+    rtl::display(&out).into_owned()
 }
 
 static UK: &[(&str, &str)] = &[
