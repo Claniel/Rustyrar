@@ -40,6 +40,137 @@ fn skipped_entries_are_printed() {
     );
 }
 
+#[test]
+fn the_help_names_every_format_to_extract() {
+    let tmp = TempDir::new().unwrap();
+    let out = run(tmp.path(), &["extract", "--help"]);
+    let help = String::from_utf8(out.stdout).unwrap();
+    for format in [
+        ".zip", ".rar", ".7z", ".tar", ".tar.gz", ".tar.zst", ".gz", ".zst",
+    ] {
+        let is_named = [",", ")"]
+            .iter()
+            .any(|end| help.contains(&format!(" {format}{end}")));
+        assert!(
+            is_named || help.contains(&format!("({format},")),
+            "{format}: {help}"
+        );
+    }
+}
+
+/// A TAR with empty files.
+fn tar_of(names: &[&str]) -> Vec<u8> {
+    let mut tar = Vec::new();
+    for name in names {
+        let mut header = [0; 512];
+        header[..name.len()].copy_from_slice(name.as_bytes());
+        header[100..107].copy_from_slice(b"0000644");
+        header[124..135].copy_from_slice(b"00000000000");
+        header[136..147].copy_from_slice(b"00000000000");
+        header[148..156].fill(b' ');
+        header[156] = b'0';
+        header[257..265].copy_from_slice(b"ustar\x0000");
+        let sum: u32 = header.iter().map(|b| u32::from(*b)).sum();
+        header[148..155].copy_from_slice(format!("{sum:06o}\0").as_bytes());
+        tar.extend(header);
+    }
+    tar.resize(tar.len() + 1024, 0);
+    tar
+}
+
+#[test]
+fn a_list_tells_how_many_entries_are_left_out() {
+    let tmp = TempDir::new().unwrap();
+    let dir = tmp.path();
+    for (names, note) in [
+        (&["ok"][..], ""),
+        (
+            &["ok", "../a"],
+            "note: 1 entry with an unsafe path is not listed\n",
+        ),
+        (
+            &["ok", "../a", "/b"],
+            "note: 2 entries with unsafe paths are not listed\n",
+        ),
+    ] {
+        fs::write(dir.join("t.tar"), tar_of(names)).unwrap();
+        for args in [&["list", "t.tar"][..], &["list", "t.tar", "--json"]] {
+            let out = run(dir, args);
+            assert!(out.status.success(), "{out:?}");
+            assert_eq!(String::from_utf8(out.stderr).unwrap(), note);
+            let printed = String::from_utf8(out.stdout).unwrap();
+            assert!(
+                printed.contains("ok") && !printed.contains("note: "),
+                "{printed}"
+            );
+        }
+    }
+}
+
+/// Run a command in a shell that has set its umask before.
+fn with_umask(dir: &Path, umask: &str, args: &str) {
+    let script = format!("umask {umask}; exec \"$0\" {args}");
+    let out = Command::new("/bin/sh")
+        .args(["-c", &script, env!("CARGO_BIN_EXE_rustyrar")])
+        .current_dir(dir)
+        .output()
+        .unwrap();
+    assert!(out.status.success(), "{out:?}");
+}
+
+#[test]
+fn modes_from_an_archive_are_limited_by_the_umask() {
+    use std::os::unix::fs::PermissionsExt;
+    let tmp = TempDir::new().unwrap();
+    let dir = tmp.path();
+    fs::create_dir_all(dir.join("src/open")).unwrap();
+    for (name, mode) in [
+        ("src/all", 0o777),
+        ("src/rw", 0o666),
+        ("src/ro", 0o444),
+        ("src/open", 0o777),
+    ] {
+        if !dir.join(name).exists() {
+            fs::write(dir.join(name), name).unwrap();
+        }
+        fs::set_permissions(dir.join(name), fs::Permissions::from_mode(mode)).unwrap();
+    }
+    for format in ["tar", "tar.gz"] {
+        let archive = format!("t.{format}");
+        stderr(dir, &["create", &archive, "src"]);
+        for (umask, expected) in [
+            ("022", [0o755, 0o644, 0o444, 0o755]),
+            ("077", [0o700, 0o600, 0o400, 0o700]),
+            ("000", [0o777, 0o666, 0o444, 0o777]),
+        ] {
+            let out = format!("out-{format}-{umask}");
+            with_umask(dir, umask, &format!("extract {archive} -o {out}"));
+            for (name, mode) in ["all", "rw", "ro", "open"].iter().zip(expected) {
+                let meta = fs::metadata(dir.join(&out).join("src").join(name)).unwrap();
+                assert_eq!(
+                    meta.permissions().mode() & 0o7777,
+                    mode,
+                    "{format} {umask} {name}"
+                );
+            }
+        }
+    }
+}
+
+#[cfg(target_os = "macos")]
+#[test]
+fn names_that_a_mac_does_not_tell_apart_are_extracted_by_default() {
+    let tmp = TempDir::new().unwrap();
+    let dir = tmp.path();
+    fs::write(dir.join("t.tar"), tar_of(&["A.txt", "a.txt"])).unwrap();
+    let printed = stderr(dir, &["extract", "t.tar"]);
+    assert!(
+        printed.contains("\nnote: a.txt: extracted as 'a 2.txt'"),
+        "{printed}"
+    );
+    assert!(dir.join("t/A.txt").is_file() && dir.join("t/a 2.txt").is_file());
+}
+
 /// A creation that takes a while, once it has made its temporary file.
 fn slow_creation(dir: &Path) -> std::process::Child {
     start_creation(dir, 400, Command::new(env!("CARGO_BIN_EXE_rustyrar")))
@@ -119,4 +250,22 @@ fn a_signal_that_is_ignored_stays_so() {
     signal(&child, "-INT");
     let status = child.wait().unwrap();
     assert!(status.success() && tmp.path().join("t.tar.gz").is_file(), "{status}");
+}
+
+#[test]
+fn a_test_prints_its_notes() {
+    let tmp = TempDir::new().unwrap();
+    let dir = tmp.path();
+    let mut tar = tar_of(&["a.txt"]);
+    let printed = |tar: &[u8]| {
+        fs::write(dir.join("t.tar"), tar).unwrap();
+        stderr(dir, &["test", "t.tar"])
+    };
+    assert!(!printed(&tar).contains("note: "));
+    tar.truncate(tar.len() - 1024);
+    let text = printed(&tar);
+    assert!(
+        text.contains("\nnote: t.tar: the archive has no end mark"),
+        "{text}"
+    );
 }

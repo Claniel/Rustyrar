@@ -4,9 +4,9 @@ use clap::{Parser, Subcommand, ValueEnum};
 use rustyrar_core::{
     ArchiveFormat, ArchiveListing, CancelToken, CompressionLevel, CreateOptions, ExtractOptions,
     ExtractTarget, NameEncoding, ProgressTracker, RustyRarError, SkippedEntry,
-    create_archive, detect_by_extension,
-    extract_archive, has_hidden_direction, list_archive_with, parse_volume_size,
-    preview_entry_with, save_with_utf8_names, test_archive, visible_name, zip_bomb_ratio,
+    create_archive, detect_by_extension, extract_archive, has_hidden_direction,
+    list_archive_cancellable, parse_volume_size, preview_entry_with,
+    save_with_utf8_names, test_archive, visible_name, zip_bomb_ratio,
 };
 use std::io::{self, Write};
 use std::path::PathBuf;
@@ -136,7 +136,7 @@ enum Commands {
         #[arg(short = 'v', long = "split", value_name = "SIZE")]
         split: Option<String>,
     },
-    /// Extract an archive (.zip, .rar, .7z, .tar, .tar.gz, .gz, .zst, or multi-volume .001 / .part1.rar)
+    /// Extract an archive (.zip, .rar, .7z, .tar, .tar.gz, .tar.zst, .gz, .zst, or multi-volume .001 / .part1.rar)
     Extract {
         archive: PathBuf,
         /// Extract directly beside the archive
@@ -195,11 +195,18 @@ enum Commands {
 /// As shells give it for a program that Ctrl-C has ended.
 const CANCELLED: u8 = 130;
 
+fn is_cancelled(error: &RustyRarError) -> bool {
+    match error {
+        RustyRarError::FilesLeft { error, .. } => is_cancelled(error),
+        error => matches!(error, RustyRarError::Cancelled),
+    }
+}
+
 fn main() -> ExitCode {
     let cli = Cli::parse();
     let cancel = CancelToken::new();
-    // A preview and a list cannot be cancelled, and they write nothing.
-    if !matches!(cli.command, Commands::Preview { .. } | Commands::List { .. }) {
+    // A preview cannot be cancelled, and it writes nothing.
+    if !matches!(cli.command, Commands::Preview { .. }) {
         interrupt::cancel_on_signal(&cancel);
     }
 
@@ -207,7 +214,7 @@ fn main() -> ExitCode {
         Ok(()) => ExitCode::SUCCESS,
         Err(err) => {
             eprintln!("\nrustyrar error: {err}");
-            let is_cancelled = matches!(err.downcast_ref(), Some(RustyRarError::Cancelled));
+            let is_cancelled = err.downcast_ref().is_some_and(is_cancelled);
             if is_cancelled { ExitCode::from(CANCELLED) } else { ExitCode::FAILURE }
         }
     }
@@ -221,7 +228,13 @@ fn run(cli: Cli, cancel: &CancelToken) -> Result<(), Box<dyn std::error::Error>>
             json,
             encoding,
         } => {
-            let listing = list_archive_with(&archive, password.as_deref(), encoding.into())?;
+            let listing =
+                list_archive_cancellable(&archive, password.as_deref(), encoding.into(), cancel)?;
+            match listing.unsafe_entry_count {
+                0 => {}
+                1 => eprintln!("note: 1 entry with an unsafe path is not listed"),
+                count => eprintln!("note: {count} entries with unsafe paths are not listed"),
+            }
             warn_hidden_direction(&listing);
             if json {
                 println!("{}", serde_json::to_string_pretty(&listing)?);
@@ -323,12 +336,20 @@ fn run(cli: Cli, cancel: &CancelToken) -> Result<(), Box<dyn std::error::Error>>
                 ExtractTarget::ToFolder
             };
             if !allow_large {
-                if let Ok(listing) = list_archive_with(&archive, password.as_deref(), encoding.into()) {
+                let listing =
+                    list_archive_cancellable(&archive, password.as_deref(), encoding.into(), cancel);
+                cancel.check()?;
+                if let Ok(listing) = listing {
                     warn_hidden_direction(&listing);
                     if let Some(ratio) = zip_bomb_ratio(&listing) {
+                        // Without an exact size, it is only about so much.
+                        let size = match listing.sizes_incomplete {
+                            true => ratio.saturating_mul(listing.archive_size),
+                            false => listing.total_uncompressed,
+                        };
                         return Err(format!(
                             "Possible zip bomb: compression ratio {}:{} ({} uncompressed). Use --allow-large to proceed.",
-                            ratio, 1, human_bytes(listing.total_uncompressed)
+                            ratio, 1, human_bytes(size)
                         )
                         .into());
                     }
@@ -345,9 +366,12 @@ fn run(cli: Cli, cancel: &CancelToken) -> Result<(), Box<dyn std::error::Error>>
             };
             let result = extract_archive(&opts, threads, &tracker, cancel);
             eprintln!();
-            // Before the error: files that were extracted before it can remain.
-            warn_unmarked(&tracker);
+            // Before the error: files that have replaced older ones remain.
+            if cfg!(windows) || result.is_err() {
+                warn_unmarked(&tracker);
+            }
             let summary = result?;
+            print_skipped(&summary.skipped);
             println!(
                 "Extracted to {} ({}) — {} files ({}) in {} ms ({:.2} MB/s)",
                 summary.output_path.display(),
@@ -367,7 +391,10 @@ fn run(cli: Cli, cancel: &CancelToken) -> Result<(), Box<dyn std::error::Error>>
             let summary =
                 save_with_utf8_names(&archive, &output, encoding.into(), false, &tracker, cancel)?;
             eprintln!();
-            warn_unmarked(&tracker);
+            print_skipped(&summary.skipped);
+            if cfg!(windows) {
+                warn_unmarked(&tracker);
+            }
             println!(
                 "Saved {} — {} entries in {} ms",
                 summary.output_path.display(),
@@ -379,6 +406,7 @@ fn run(cli: Cli, cancel: &CancelToken) -> Result<(), Box<dyn std::error::Error>>
             let tracker = make_cli_tracker("test");
             let summary = test_archive(&archive, password.as_deref(), &tracker, cancel)?;
             eprintln!();
+            print_skipped(&summary.skipped);
             println!(
                 "Verified {} ({}) — {} files ({}) OK in {} ms",
                 summary.archive_path.display(),
@@ -420,7 +448,7 @@ fn run(cli: Cli, cancel: &CancelToken) -> Result<(), Box<dyn std::error::Error>>
     Ok(())
 }
 
-/// What was skipped or altered is no failure, but the user has to know.
+/// What was skipped or altered, or is unusual, is no failure, but the user has to know.
 fn print_skipped(skipped: &[SkippedEntry]) {
     for entry in skipped {
         eprintln!("note: {}: {}", visible_name(&entry.path), entry.reason);
@@ -437,10 +465,12 @@ fn warn_hidden_direction(listing: &ArchiveListing) {
     }
 }
 
+/// On other systems than Windows, the note of `print_skipped` tells the same after a success.
 fn warn_unmarked(tracker: &ProgressTracker) {
     if tracker.unmarked_files() > 0 {
+        let system = if cfg!(windows) { "Windows" } else { "The system" };
         eprintln!(
-            "warning: files without the internet mark: {}. Windows will not warn before it opens them.",
+            "warning: files without the internet mark: {}. {system} will not warn before it opens them.",
             tracker.unmarked_files()
         );
     }
