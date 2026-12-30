@@ -58,7 +58,7 @@ fn list(
         ArchiveFormat::Tar | ArchiveFormat::TarGz | ArchiveFormat::TarZst | ArchiveFormat::Gz => {
             tar_fmt::list_tar(archive_path, format, cancel)
         }
-        ArchiveFormat::Zst => zstd_fmt::list_zst(archive_path),
+        ArchiveFormat::Zst => zstd_fmt::list_zst(archive_path, cancel),
     };
     hint_at_lost_volume(result, &volumes)
 }
@@ -143,7 +143,7 @@ pub fn extract_archive(
     let format = detect_format(&opts.archive_path)?;
     if matches!(
         format,
-        ArchiveFormat::Tar | ArchiveFormat::TarGz | ArchiveFormat::TarZst | ArchiveFormat::Gz
+        ArchiveFormat::Tar | ArchiveFormat::TarGz | ArchiveFormat::TarZst | ArchiveFormat::Gz | ArchiveFormat::Zst
     ) {
         return extract_archive_with(opts, threads, tracker, cancel, None);
     }
@@ -181,14 +181,6 @@ pub fn extract_archive(
             &dest_dir,
             pw,
             &opts.selected_entries,
-            opts.overwrite,
-            &mark,
-            tracker,
-            cancel,
-        ),
-        ArchiveFormat::Zst => zstd_fmt::extract_zst(
-            &opts.archive_path,
-            &dest_dir,
             opts.overwrite,
             &mark,
             tracker,
@@ -257,6 +249,7 @@ fn extract_into<'a>(
         ArchiveFormat::Tar | ArchiveFormat::TarGz | ArchiveFormat::TarZst | ArchiveFormat::Gz => {
             tar_fmt::extract_tar(path, format, selected, &ex)
         }
+        ArchiveFormat::Zst => zstd_fmt::extract_zst(path, &ex),
         _ => Err(RustyRarError::UnsupportedFormat(format.label().to_owned())),
     };
     hint_at_lost_volume(result, volumes)?;
