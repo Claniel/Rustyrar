@@ -1855,6 +1855,7 @@ impl RustyRarApp {
             elapsed_ms,
             average_speed_mb_s: (bytes as f64 / (1024.0 * 1024.0)) / secs,
             volume_count,
+            skipped: Vec::new(),
             unmarked_files: 0,
         })
     }
@@ -1922,6 +1923,7 @@ impl RustyRarApp {
                     password,
                     threads: 0,
                     volume_size,
+                    overwrite: true,
                 };
                 create_archive(&opts, &tracker, &cancel).map_err(|e| e.to_string())
             };

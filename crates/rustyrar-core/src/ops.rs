@@ -7,7 +7,7 @@ use crate::model::{
     NameEncoding, OperationSummary, PreviewContent, TestSummary,
 };
 use crate::progress::{CancelToken, ProgressTracker};
-use crate::volume::resolve_volume_set;
+use crate::volume::{check_free, check_replaceable, resolve_volume_set};
 use crate::zone_mark::ZoneMark;
 use crate::RustyRarError;
 
@@ -47,7 +47,6 @@ pub fn zip_bomb_ratio(listing: &ArchiveListing) -> Option<u64> {
         None
     }
 }
-
 
 /// Resolve the effective output directory for `ExtractTarget`.
 pub fn resolve_extract_destination(archive_path: &Path, target: &ExtractTarget) -> PathBuf {
@@ -170,6 +169,14 @@ pub fn create_archive(
         )));
     }
 
+    // Before minutes of work. This is checked again when the archive is ready.
+    let is_split = opts.volume_size.is_some();
+    if !opts.overwrite {
+        check_free(&opts.output_path, is_split)?;
+    } else if is_split {
+        check_replaceable(&opts.output_path)?;
+    }
+
     let result = match opts.format {
         ArchiveFormat::Zip => zip_fmt::create_zip(
             &opts.inputs,
@@ -178,6 +185,7 @@ pub fn create_archive(
             pw,
             opts.threads,
             opts.volume_size,
+            opts.overwrite,
             tracker,
             cancel,
         ),
@@ -187,6 +195,7 @@ pub fn create_archive(
             opts.level,
             pw,
             opts.volume_size,
+            opts.overwrite,
             tracker,
             cancel,
         ),
@@ -196,6 +205,7 @@ pub fn create_archive(
             opts.format,
             opts.level,
             opts.volume_size,
+            opts.overwrite,
             tracker,
             cancel,
         ),
@@ -206,6 +216,7 @@ pub fn create_archive(
             opts.level,
             opts.threads,
             opts.volume_size,
+            opts.overwrite,
             tracker,
             cancel,
         ),
@@ -314,6 +325,7 @@ pub fn add_entries_to_archive(
             None,
             0,
             None,
+            true,
             tracker,
             cancel,
         ),
@@ -323,6 +335,7 @@ pub fn add_entries_to_archive(
             level,
             None,
             None,
+            true,
             tracker,
             cancel,
         ),
@@ -342,6 +355,7 @@ pub fn add_entries_to_archive(
                 elapsed_ms: summary.elapsed_ms,
                 average_speed_mb_s: summary.average_speed_mb_s,
                 volume_count: 1,
+                skipped: summary.skipped,
                 unmarked_files: 0,
             })
         }

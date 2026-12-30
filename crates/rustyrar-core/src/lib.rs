@@ -13,7 +13,8 @@ use thiserror::Error;
 pub use detect::{archive_folder_stem, detect_by_extension, detect_format};
 pub use model::{
     ArchiveEntry, ArchiveFormat, ArchiveListing, CompressionLevel, CreateOptions, ExtractOptions,
-    ExtractTarget, NameEncoding, OperationSummary, PreviewContent, TestSummary,
+    ExtractTarget, NameEncoding, OperationSummary, PreviewContent, SkippedEntry,
+    TestSummary,
 };
 pub use ops::{
     add_entries_to_archive, create_archive, extract_archive, list_archive, list_archive_with,

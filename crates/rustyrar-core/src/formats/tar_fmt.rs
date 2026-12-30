@@ -95,6 +95,7 @@ pub fn create_tar_or_gz(
     format: ArchiveFormat,
     level: CompressionLevel,
     volume_size: Option<u64>,
+    overwrite: bool,
     tracker: &ProgressTracker,
     cancel: &CancelToken,
 ) -> Result<OperationSummary, RustyRarError> {
@@ -109,17 +110,18 @@ pub fn create_tar_or_gz(
                 ));
             }
             let src = &inputs[0];
+            let mut skipped = Vec::new();
             let total = fs::metadata(src)?.len();
             tracker.set_totals(1, total);
             tracker.set_current_file(src.file_name().unwrap_or_default().to_string_lossy());
 
-            let sink = ArchiveSink::create(output_path, volume_size)?;
+            let sink = ArchiveSink::create(output_path, volume_size, overwrite)?;
             let mut encoder = GzEncoder::new(sink, Compression::new(level.gzip_level()));
             let mut reader = TrackedReader::new(BufReader::new(File::open(src)?), tracker, cancel);
             io::copy(&mut reader, &mut encoder)?;
-            let sink = encoder.finish()?;
-            let (final_path, volume_count) = sink.commit()?;
             tracker.inc_files(1);
+            let sink = encoder.finish()?;
+            let (final_path, volume_count) = sink.commit(cancel, &mut skipped)?;
             tracker.finish();
 
             let snap = tracker.snapshot();
@@ -131,27 +133,29 @@ pub fn create_tar_or_gz(
                 elapsed_ms: snap.elapsed_ms,
                 average_speed_mb_s: snap.speed_mb_s,
                 volume_count,
+                skipped,
                 unmarked_files: 0,
             })
         }
         ArchiveFormat::Tar | ArchiveFormat::TarGz => {
+            let mut skipped = Vec::new();
             let (items, total_bytes) = collect_input_items(inputs, output_path, volume_size)?;
             let file_count = items.iter().filter(|i| !i.is_dir).count() as u64;
             tracker.set_totals(file_count, total_bytes);
 
-            let sink = ArchiveSink::create(output_path, volume_size)?;
+            let sink = ArchiveSink::create(output_path, volume_size, overwrite)?;
             let (final_path, volume_count) = if format == ArchiveFormat::TarGz {
                 let encoder = GzEncoder::new(sink, Compression::new(level.gzip_level()));
                 let mut builder = Builder::new(encoder);
                 write_tar_items(&mut builder, &items, tracker, cancel)?;
                 let encoder = builder.into_inner()?;
                 let sink = encoder.finish()?;
-                sink.commit()?
+                sink.commit(cancel, &mut skipped)?
             } else {
                 let mut builder = Builder::new(sink);
                 write_tar_items(&mut builder, &items, tracker, cancel)?;
                 let sink = builder.into_inner()?;
-                sink.commit()?
+                sink.commit(cancel, &mut skipped)?
             };
 
             tracker.finish();
@@ -164,6 +168,7 @@ pub fn create_tar_or_gz(
                 elapsed_ms: snap.elapsed_ms,
                 average_speed_mb_s: snap.speed_mb_s,
                 volume_count,
+                skipped,
                 unmarked_files: 0,
             })
         }
@@ -243,6 +248,7 @@ pub fn extract_tar(
                 elapsed_ms: snap.elapsed_ms,
                 average_speed_mb_s: snap.speed_mb_s,
                 volume_count: vol_count,
+                skipped: Vec::new(),
                 unmarked_files: 0,
             })
         }
@@ -357,6 +363,7 @@ fn extract_tar_stream<R: Read>(
         elapsed_ms: snap.elapsed_ms,
         average_speed_mb_s: snap.speed_mb_s,
         volume_count,
+        skipped: Vec::new(),
         unmarked_files: 0,
     })
 }

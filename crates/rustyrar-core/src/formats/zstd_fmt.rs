@@ -144,6 +144,7 @@ pub fn create_zst(
     level: CompressionLevel,
     threads: usize,
     volume_size: Option<u64>,
+    overwrite: bool,
     tracker: &ProgressTracker,
     cancel: &CancelToken,
 ) -> Result<OperationSummary, RustyRarError> {
@@ -161,18 +162,19 @@ pub fn create_zst(
 
     if !use_tar {
         let src = &inputs[0];
+        let mut skipped = Vec::new();
         let total = fs::metadata(src)?.len();
         tracker.set_totals(1, total);
         tracker.set_current_file(src.file_name().unwrap_or_default().to_string_lossy());
 
-        let sink = ArchiveSink::create(output_path, volume_size)?;
+        let sink = ArchiveSink::create(output_path, volume_size, overwrite)?;
         let mut encoder = Compressor::new(sink, level, worker_count, total, tracker, cancel)?;
 
         let mut reader = TrackedReader::new(BufReader::new(File::open(src)?), tracker, cancel);
         io::copy(&mut reader, &mut encoder)?;
-        let sink = encoder.finish()?;
-        let (final_path, volume_count) = sink.commit()?;
         tracker.inc_files(1);
+        let sink = encoder.finish()?;
+        let (final_path, volume_count) = sink.commit(cancel, &mut skipped)?;
         tracker.finish();
 
         let snap = tracker.snapshot();
@@ -184,22 +186,24 @@ pub fn create_zst(
             elapsed_ms: snap.elapsed_ms,
             average_speed_mb_s: snap.speed_mb_s,
             volume_count,
+            skipped,
             unmarked_files: 0,
         });
     }
 
+    let mut skipped = Vec::new();
     let (items, total_bytes) = collect_input_items(inputs, output_path, volume_size)?;
     let file_count = items.iter().filter(|i| !i.is_dir).count() as u64;
     tracker.set_totals(file_count, total_bytes);
 
-    let sink = ArchiveSink::create(output_path, volume_size)?;
+    let sink = ArchiveSink::create(output_path, volume_size, overwrite)?;
     let encoder = Compressor::new(sink, level, worker_count, total_bytes, tracker, cancel)?;
 
     let mut builder = Builder::new(encoder);
     write_tar_items(&mut builder, &items, tracker, cancel)?;
     let encoder = builder.into_inner()?;
     let sink = encoder.finish()?;
-    let (final_path, volume_count) = sink.commit()?;
+    let (final_path, volume_count) = sink.commit(cancel, &mut skipped)?;
 
     tracker.finish();
     let snap = tracker.snapshot();
@@ -211,6 +215,7 @@ pub fn create_zst(
         elapsed_ms: snap.elapsed_ms,
         average_speed_mb_s: snap.speed_mb_s,
         volume_count,
+        skipped,
         unmarked_files: 0,
     })
 }
@@ -261,6 +266,7 @@ pub fn extract_zst(
         elapsed_ms: snap.elapsed_ms,
         average_speed_mb_s: snap.speed_mb_s,
         volume_count: vol_set.volume_count(),
+        skipped: Vec::new(),
         unmarked_files: 0,
     })
 }

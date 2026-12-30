@@ -158,11 +158,13 @@ pub fn create_zip(
     password: Option<&str>,
     threads: usize,
     volume_size: Option<u64>,
+    overwrite: bool,
     tracker: &ProgressTracker,
     cancel: &CancelToken,
 ) -> Result<OperationSummary, RustyRarError> {
     cancel.check()?;
 
+    let mut skipped = Vec::new();
     let (items, total_bytes) = collect_input_items(inputs, output_path, volume_size)?;
     let file_count = items.iter().filter(|i| !i.is_dir).count() as u64;
     tracker.set_totals(file_count, total_bytes);
@@ -202,7 +204,7 @@ pub fn create_zip(
             .collect::<Result<Vec<_>, RustyRarError>>()
     })?;
 
-    let sink = ArchiveSink::create(output_path, volume_size)?;
+    let sink = ArchiveSink::create(output_path, volume_size, overwrite)?;
     let mut writer = ZipWriter::new(sink);
 
     let base_options = if level == CompressionLevel::Store {
@@ -257,7 +259,7 @@ pub fn create_zip(
     }
 
     let sink = writer.finish()?;
-    let (final_path, volume_count) = sink.commit()?;
+    let (final_path, volume_count) = sink.commit(cancel, &mut skipped)?;
     tracker.finish();
     let snap = tracker.snapshot();
 
@@ -269,6 +271,7 @@ pub fn create_zip(
         elapsed_ms: snap.elapsed_ms,
         average_speed_mb_s: snap.speed_mb_s,
         volume_count,
+        skipped,
         unmarked_files: 0,
     })
 }
@@ -425,6 +428,7 @@ pub fn extract_zip(
         elapsed_ms: snap.elapsed_ms,
         average_speed_mb_s: snap.speed_mb_s,
         volume_count: vol_set.volume_count(),
+        skipped: Vec::new(),
         unmarked_files: 0,
     })
 }
