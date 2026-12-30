@@ -22,9 +22,9 @@ Written in Rust. <a href="#linux">Build the native Linux app</a>.</p>
 
 ### Download
 
-| | Windows x64 |
-| --- | --- |
-| **Installer (Recommended)** | [RustyRAR-v0.3.19-windows-x64-setup.exe](https://github.com/Sujalx77/Rustyrar/releases/latest/download/RustyRAR-v0.3.19-windows-x64-setup.exe) |
+| | Windows x64 | macOS (Universal) |
+| --- | --- | --- |
+| **Installer (Recommended)** | [RustyRAR-v0.3.19-windows-x64-setup.exe](https://github.com/Sujalx77/Rustyrar/releases/latest/download/RustyRAR-v0.3.19-windows-x64-setup.exe) | [RustyRAR-v0.3.19-macos-universal.dmg](https://github.com/Sujalx77/Rustyrar/releases/latest/download/RustyRAR-v0.3.19-macos-universal.dmg) |
 
 [All releases](https://github.com/Sujalx77/Rustyrar/releases) · [SHA-256 checksums](https://github.com/Sujalx77/Rustyrar/releases/latest/download/SHA256SUMS.txt)
 
