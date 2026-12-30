@@ -329,6 +329,47 @@ impl SplitPreset {
     }
 }
 
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum SplitUnit {
+    Kb,
+    Mb,
+    Gb,
+}
+
+impl SplitUnit {
+    const ALL: [SplitUnit; 3] = [SplitUnit::Kb, SplitUnit::Mb, SplitUnit::Gb];
+
+    fn label(self) -> &'static str {
+        match self {
+            Self::Kb => "KB",
+            Self::Mb => "MB",
+            Self::Gb => "GB",
+        }
+    }
+
+    fn bytes(self) -> u64 {
+        match self {
+            Self::Kb => 1024,
+            Self::Mb => 1024 * 1024,
+            Self::Gb => 1024 * 1024 * 1024,
+        }
+    }
+}
+
+/// Parses a custom volume size: a number and a KB/MB/GB unit.
+fn split_size_bytes(text: &str, unit: SplitUnit) -> Result<u64, String> {
+    let raw = text.trim().replace(',', ".");
+    let value: f64 = raw.parse().map_err(|_| "invalid number".to_owned())?;
+    if !value.is_finite() || value <= 0.0 {
+        return Err("invalid number".to_owned());
+    }
+    let bytes = value * unit.bytes() as f64;
+    if bytes < 4096.0 || bytes > u64::MAX as f64 {
+        return Err("size out of range".to_owned());
+    }
+    Ok(bytes.round() as u64)
+}
+
 #[derive(Clone)]
 enum LaunchMode {
     Normal(Option<PathBuf>),
@@ -647,6 +688,8 @@ struct RustyRarApp {
     /// Encoding of the archive that is being read. It belongs to `listing` only after a success.
     open_encoding: NameEncoding,
     current_dir: String,
+    /// Text of the editable part of the address bar (folder inside the archive).
+    path_input: String,
     archive_password: String,
     last_op: Option<PasswordRetry>,
     password_prompt: Option<PasswordPrompt>,
@@ -680,6 +723,8 @@ struct RustyRarApp {
     create_show_password: bool,
     create_split_preset: SplitPreset,
     create_split_custom: String,
+    create_split_unit: SplitUnit,
+    create_test_after: bool,
 
     // Extract dialog modal
     show_extract: bool,
@@ -692,6 +737,8 @@ struct RustyRarApp {
     show_settings: bool,
     settings_error: Option<String>,
     rar_exe_path: String,
+    /// Archive paths shown in the Favourites menu.
+    favourites: Vec<PathBuf>,
     #[cfg(windows)]
     ctx_menu_enabled: bool,
     #[cfg(windows)]
@@ -761,6 +808,7 @@ impl RustyRarApp {
             name_encoding: NameEncoding::Auto,
             open_encoding: NameEncoding::Auto,
             current_dir: String::new(),
+            path_input: String::new(),
             archive_password: String::new(),
             last_op: None,
             password_prompt: None,
@@ -787,6 +835,8 @@ impl RustyRarApp {
             create_show_password: false,
             create_split_preset: SplitPreset::None,
             create_split_custom: String::new(),
+            create_split_unit: SplitUnit::Mb,
+            create_test_after: false,
             show_extract: false,
             extract_archive: None,
             extract_dest: String::new(),
@@ -796,6 +846,7 @@ impl RustyRarApp {
             show_settings: false,
             settings_error: None,
             rar_exe_path: saved_rar,
+            favourites: Self::load_favourites(),
             #[cfg(windows)]
             ctx_menu_enabled,
             #[cfg(windows)]
@@ -863,6 +914,7 @@ impl RustyRarApp {
                     None,
                     volume_size,
                     delete_source,
+                    false,
                 );
             }
             LaunchMode::QuickTest { archive } => {
@@ -1042,6 +1094,7 @@ impl RustyRarApp {
         self.listing = Some(listing);
         self.name_encoding = self.open_encoding;
         self.current_dir.clear();
+        self.path_input.clear();
         // A filter typed for an earlier archive must not flatten the new one.
         self.filter.clear();
         self.selected.clear();
@@ -1595,6 +1648,25 @@ impl RustyRarApp {
         Self::save_setting("rar_exe_path", serde_json::json!(path.trim()));
     }
 
+    fn load_favourites() -> Vec<PathBuf> {
+        Self::load_settings()
+            .get("favourites")
+            .and_then(|v| v.as_array())
+            .map(|items| {
+                items
+                    .iter()
+                    .filter_map(|v| v.as_str())
+                    .map(PathBuf::from)
+                    .collect()
+            })
+            .unwrap_or_default()
+    }
+
+    fn save_favourites(paths: &[PathBuf]) {
+        let list: Vec<String> = paths.iter().map(|p| p.display().to_string()).collect();
+        Self::save_setting("favourites", serde_json::json!(list));
+    }
+
     fn load_language() -> Language {
         Self::load_settings()
             .get("language")
@@ -1795,6 +1867,7 @@ impl RustyRarApp {
         password: Option<String>,
         volume_size: Option<u64>,
         delete_source: bool,
+        test_after: bool,
     ) {
         let to_delete = delete_source.then(|| inputs.clone());
         self.cancel = CancelToken::new();
@@ -1824,6 +1897,7 @@ impl RustyRarApp {
             s.status = i18n::trf(lang, "Creating {}...", &[&name]);
         }
         thread::spawn(move || {
+            let password_for_test = password.clone();
             let res = if format == ArchiveFormat::Rar {
                 match rar_exe {
                     Some(exe) if exe.is_file() => Self::create_rar_external(
@@ -1849,6 +1923,22 @@ impl RustyRarApp {
                     volume_size,
                 };
                 create_archive(&opts, &tracker, &cancel).map_err(|e| e.to_string())
+            };
+            // Check the new archive before the source is removed, when asked.
+            let res = match (res, test_after) {
+                (Ok(sum), true) => {
+                    let tracker = ProgressTracker::noop("verify");
+                    match test_archive(
+                        &sum.output_path,
+                        password_for_test.as_deref(),
+                        &tracker,
+                        &cancel,
+                    ) {
+                        Ok(_) => Ok(sum),
+                        Err(e) => Err(i18n::trf(lang, "Archive test failed: {}", &[&e.to_string()])),
+                    }
+                }
+                (other, _) => other,
             };
             // The source goes away only after the archive is complete.
             let res = match (res, to_delete) {
@@ -2446,6 +2536,7 @@ impl RustyRarApp {
 
     fn go_to_dir(&mut self, dir: String) {
         self.current_dir = dir;
+        self.path_input = self.current_dir.clone();
         self.selected.clear();
         self.select_anchor = None;
     }
@@ -2641,38 +2732,59 @@ impl RustyRarApp {
                 .max_rect(row.shrink2(vec2(6.0, 4.0)))
                 .layout(Layout::left_to_right(Align::Center)),
         );
-        ui.spacing_mut().item_spacing.x = 4.0;
+        ui.spacing_mut().item_spacing.x = 6.0;
         let can_up = !self.current_dir.is_empty();
         if mica::named_button(&mut ui, p, "", Some(Icon::Up), Kind::Subtle, can_up, 34.0, "..").clicked() {
             go = Some(parent_dir(&self.current_dir));
         }
-        ScrollArea::horizontal().id_salt("breadcrumbs").stick_to_right(true).show(&mut ui, |ui| {
-            let root = l.archive_path.file_name().unwrap_or(l.archive_path.as_os_str()).to_string_lossy();
-            let mut crumbs = vec![(root.into_owned(), String::new())];
-            let mut path = String::new();
-            for part in self.current_dir.split('/').filter(|s| !s.is_empty()) {
-                if !path.is_empty() {
-                    path.push('/');
+        // Address bar: the archive name, then the folder inside it. The folder part is editable.
+        let bar = Rect::from_min_size(ui.cursor().min, vec2(ui.available_width(), 34.0));
+        ui.painter()
+            .rect(bar, Rounding::same(6.0), p.field, Stroke::new(1.0_f32, p.line));
+        let root = l
+            .archive_path
+            .file_name()
+            .unwrap_or(l.archive_path.as_os_str())
+            .to_string_lossy();
+        let root = rtl::display(&root).into_owned();
+        let root_galley = ui
+            .painter()
+            .layout_no_wrap(root, FontId::proportional(13.0), p.sub);
+        let sep = " › ";
+        let sep_galley = ui
+            .painter()
+            .layout_no_wrap(sep.to_owned(), FontId::proportional(13.0), p.sub);
+        let top = bar.top() + (bar.height() - root_galley.size().y) / 2.0;
+        let root_pos = pos2(bar.left() + 12.0, top);
+        ui.painter().galley(root_pos, root_galley.clone(), p.sub);
+        let sep_pos = pos2(root_pos.x + root_galley.size().x, top);
+        ui.painter().galley(sep_pos, sep_galley.clone(), p.sub);
+        let edit_left = sep_pos.x + sep_galley.size().x;
+        let edit_rect = Rect::from_min_max(
+            pos2(edit_left, bar.top() + 2.0),
+            pos2(bar.right() - 10.0, bar.bottom() - 2.0),
+        );
+        if edit_rect.width() > 30.0 {
+            let resp = ui
+                .new_child(
+                    UiBuilder::new()
+                        .max_rect(edit_rect)
+                        .layout(Layout::left_to_right(Align::Center)),
+                )
+                .add(
+                    egui::TextEdit::singleline(&mut self.path_input)
+                        .frame(false)
+                        .font(FontId::proportional(13.0))
+                        .text_color(p.text)
+                        .desired_width(edit_rect.width()),
+                );
+            if resp.lost_focus() && ui.input(|i| i.key_pressed(egui::Key::Enter)) {
+                if let Some(dir) = resolve_inner_dir(&self.path_input, &l.entries) {
+                    go = Some(dir);
                 }
-                path.push_str(part);
-                crumbs.push((rustyrar_core::visible_name(part).into_owned(), path.clone()));
             }
-            let last = crumbs.len() - 1;
-            for (i, (label, target)) in crumbs.into_iter().enumerate() {
-                if i > 0 {
-                    ui.label(RichText::new("›").color(p.sub));
-                }
-                let text = RichText::new(rtl::display(&label).into_owned()).size(13.0);
-                let text = if i == last {
-                    text.font(mica::semibold(13.0)).color(p.text)
-                } else {
-                    text.color(p.sub)
-                };
-                if ui.add(egui::Button::new(text).frame(false)).clicked() && i != last {
-                    go = Some(target);
-                }
-            }
-        });
+        }
+        ui.allocate_rect(bar, Sense::hover());
         if let Some(dir) = go {
             self.go_to_dir(dir);
         }
@@ -2731,16 +2843,17 @@ impl RustyRarApp {
         const ROW: f32 = 34.0;
         // Name, share of the width, aligned to the right, narrowest table that shows it
         // WinRAR column order: Name, Size, Packed, Type, Modified, CRC, then
-        // RustyRAR extras (Ratio, Method). Attributes are not provided by the core.
-        const COLS: [(&str, f32, bool, f32); 8] = [
-            ("Name", 0.26, false, 0.0),
+        // RustyRAR extras (Ratio, Method), with Attributes last.
+        const COLS: [(&str, f32, bool, f32); 9] = [
+            ("Name", 0.24, false, 0.0),
             ("Size", 0.10, true, 0.0),
             ("Packed", 0.10, true, 480.0),
-            ("Type", 0.12, false, 560.0),
-            ("Modified", 0.17, false, 0.0),
+            ("Type", 0.11, false, 560.0),
+            ("Modified", 0.15, false, 0.0),
             ("CRC", 0.09, true, 720.0),
-            ("Ratio", 0.08, true, 800.0),
-            ("Method", 0.08, false, 900.0),
+            ("Ratio", 0.07, true, 800.0),
+            ("Method", 0.07, false, 900.0),
+            ("Attributes", 0.07, false, 0.0),
         ];
         let lang = self.language;
         ui.spacing_mut().item_spacing.y = 0.0;
@@ -2801,7 +2914,7 @@ impl RustyRarApp {
         let total: f32 = (0..COLS.len()).map(share).sum();
         let cells = |row: Rect| {
             let mut x = row.left();
-            [0, 1, 2, 3, 4, 5, 6, 7].map(|i| {
+            [0, 1, 2, 3, 4, 5, 6, 7, 8].map(|i| {
                 let w = row.width() * share(i) / total;
                 let cell = Rect::from_min_size(pos2(x, row.top()), vec2(w, row.height()));
                 x += w;
@@ -2990,7 +3103,7 @@ impl RustyRarApp {
     }
 
     /// Text of every column after the name.
-    fn row_values(lang: Language, row: &DisplayRow) -> [String; 7] {
+    fn row_values(lang: Language, row: &DisplayRow) -> [String; 8] {
         let kind = if row.is_dir {
             i18n::tr_ui(lang, "File folder").to_owned()
         } else {
@@ -2999,6 +3112,13 @@ impl RustyRarApp {
                 || i18n::tr_ui(lang, "File").to_owned(),
                 |(_, ext)| i18n::trf(lang, "{} File", &[&ext.to_ascii_uppercase()]),
             )
+        };
+        // Only flags the listing knows: folder and encryption. Other formats leave it empty.
+        let attributes = match (row.is_dir, row.encrypted) {
+            (true, true) => "D E",
+            (true, false) => "D",
+            (false, true) => "E",
+            (false, false) => "",
         };
         [
             if row.is_dir { String::new() } else { fmt_bytes(row.size) },
@@ -3011,6 +3131,7 @@ impl RustyRarApp {
             row.crc32.map(|c| format!("{c:08X}")).unwrap_or_default(),
             row.ratio.map(|r| format!("{r:.1}%")).unwrap_or_default(),
             row.method.clone().unwrap_or_default(),
+            attributes.to_owned(),
         ]
     }
 
@@ -3522,6 +3643,11 @@ impl RustyRarApp {
         let lang = self.language;
         let ready = has_listing && !busy;
         let mut action = None;
+        #[cfg(windows)]
+        let settings = if self.update_available_dot { "Settings*" } else { "Settings" };
+        #[cfg(not(windows))]
+        let settings = "Settings";
+        let mut open_fav: Option<PathBuf> = None;
         egui::menu::bar(ui, |ui| {
             ui.menu_button(i18n::tr_ui(lang, "File"), |ui| {
                 if ui.button(i18n::tr_ui(lang, "Open...")).clicked() { action = Some(Action::Open); ui.close_menu(); }
@@ -3566,6 +3692,33 @@ impl RustyRarApp {
                     action = Some(Action::SaveUtf8Copy); ui.close_menu();
                 }
             });
+            ui.menu_button(i18n::tr_ui(lang, "Favourites"), |ui| {
+                if self.favourites.is_empty() {
+                    ui.add_enabled(false, egui::Button::new(i18n::tr_ui(lang, "No favourites")));
+                }
+                for fav in &self.favourites {
+                    let name = fav.file_name().unwrap_or(fav.as_os_str()).to_string_lossy();
+                    let label = RichText::new(rtl::display(&name).into_owned()).size(13.0);
+                    let resp = ui.add(egui::Button::new(label));
+                    let resp = resp.on_hover_text(rtl::display(&fav.display().to_string()).into_owned());
+                    if resp.clicked() {
+                        open_fav = Some(fav.clone());
+                        ui.close_menu();
+                    }
+                }
+                if let Some(current) = self.listing.as_ref().map(|l| l.archive_path.clone()) {
+                    ui.separator();
+                    let exists = self.favourites.iter().any(|f| f == &current);
+                    if ui
+                        .add_enabled(!exists, egui::Button::new(i18n::tr_ui(lang, "Add Current Archive")))
+                        .clicked()
+                    {
+                        self.favourites.push(current);
+                        Self::save_favourites(&self.favourites);
+                        ui.close_menu();
+                    }
+                }
+            });
             ui.menu_button(i18n::tr_ui(lang, "Options"), |ui| {
                 ui.menu_button(i18n::tr_ui(lang, "Theme"), |ui| {
                     for (theme, label) in ThemeMode::ALL {
@@ -3576,7 +3729,7 @@ impl RustyRarApp {
                     }
                 });
                 ui.separator();
-                if ui.button(i18n::tr_ui(lang, "Settings")).clicked() {
+                if ui.button(i18n::tr_ui(lang, settings)).clicked() {
                     action = Some(Action::Settings); ui.close_menu();
                 }
                 ui.separator();
@@ -3590,6 +3743,9 @@ impl RustyRarApp {
                 ui.label(RichText::new(about).small().color(p.sub));
             });
         });
+        if let Some(path) = open_fav {
+            self.open_archive(path);
+        }
         let _ = (busy, wide);
         action
     }
@@ -3602,8 +3758,11 @@ impl RustyRarApp {
         let settings = if self.update_available_dot { "Settings*" } else { "Settings" };
         #[cfg(not(windows))]
         let settings = "Settings";
-        let groups: [&[(&str, Icon, Action, bool)]; 3] = [
-            &[("Add", Icon::Add, Action::Add, !busy), ("Open", Icon::Open, Action::Open, !busy)],
+        // WinRAR toolbar order for the commands the app has: Add, Extract To,
+        // Test, Find, Info. Open lives in the File menu. Smart and Settings stay
+        // as extra buttons, and Settings keeps the update mark.
+        let groups: [&[(&str, Icon, Action, bool)]; 4] = [
+            &[("Add", Icon::Add, Action::Add, !busy)],
             &[
                 ("Extract To", Icon::ExtractTo, Action::ExtractTo, ready),
                 ("Smart", Icon::Smart, Action::Smart, ready),
@@ -3612,8 +3771,8 @@ impl RustyRarApp {
             &[
                 ("Find", Icon::Find, Action::Find, has_listing),
                 ("Info", Icon::Info, Action::Info, has_listing && wide),
-                (settings, Icon::Settings, Action::Settings, true),
             ],
+            &[(settings, Icon::Settings, Action::Settings, true)],
         ];
         // Some languages need more room than others: without it, only the icons are shown.
         const GAP: f32 = 2.0;
@@ -3628,7 +3787,7 @@ impl RustyRarApp {
                 galley.size().x + 24.0 + mica::SUBTLE_PAD * 2.0 + GAP
             })
             .sum();
-        let labels = full + 2.0 * (DIVIDER + GAP) + MORE <= ui.available_width();
+        let labels = full + (groups.len() as f32 - 1.0) * (DIVIDER + GAP) + MORE <= ui.available_width();
 
         let mut action = None;
         ui.horizontal(|ui| {
@@ -3949,8 +4108,16 @@ impl RustyRarApp {
                         }
                     });
                 if self.create_split_preset == SplitPreset::Custom {
-                    let width = ui.available_width().max(100.0);
-                    mica::text_field(ui, p, &mut self.create_split_custom, "100M / 1.5G", width, None);
+                    let width = (ui.available_width() - 80.0).max(80.0);
+                    mica::text_field(ui, p, &mut self.create_split_custom, "100", width, None);
+                    egui::ComboBox::from_id_salt("create_split_unit")
+                        .width(70.0)
+                        .selected_text(self.create_split_unit.label())
+                        .show_ui(ui, |ui| {
+                            for unit in SplitUnit::ALL {
+                                ui.selectable_value(&mut self.create_split_unit, unit, unit.label());
+                            }
+                        });
                 }
             });
             let split_res = self.resolved_create_volume_size();
@@ -3970,6 +4137,7 @@ impl RustyRarApp {
             section(ui, i18n::tr_ui(lang, "Options:"));
             ui.checkbox(&mut self.create_delete_source, i18n::tr_ui(lang, "Delete source files after archiving"));
             ui.checkbox(&mut self.create_overwrite, i18n::tr_ui(lang, "Overwrite existing archive"));
+            ui.checkbox(&mut self.create_test_after, i18n::tr_ui(lang, "Test archive after creating"));
 
             let ready = !self.create_inputs.is_empty() && !busy && split_res.is_ok() && (!is_rar || rar_ready) && !self.create_output.trim().is_empty();
             mica::dialog_footer(ui, p, |ui| {
@@ -4071,8 +4239,9 @@ impl RustyRarApp {
         let pw = (!self.create_password.is_empty()).then(|| self.create_password.clone());
         let inputs = self.create_inputs.clone();
         let delete_source = self.create_delete_source;
+        let test_after = self.create_test_after;
         self.close_create();
-        self.start_create_direct(inputs, out, self.create_format, self.create_level, pw, volume_size, delete_source);
+        self.start_create_direct(inputs, out, self.create_format, self.create_level, pw, volume_size, delete_source, test_after);
     }
 
     fn resolved_create_volume_size(&self) -> Result<Option<u64>, String> {
@@ -4083,15 +4252,14 @@ impl RustyRarApp {
             SplitPreset::Mb700 => Ok(Some(700 * 1024 * 1024)),
             SplitPreset::Gb2 => Ok(Some(2 * 1024 * 1024 * 1024)),
             SplitPreset::Gb4 => Ok(Some(4 * 1024 * 1024 * 1024)),
-            SplitPreset::Custom => rustyrar_core::parse_volume_size(&self.create_split_custom)
+            SplitPreset::Custom => split_size_bytes(&self.create_split_custom, self.create_split_unit)
                 .map(Some)
-                .map_err(|e| match self.language {
-                    Language::ZhHant | Language::ZhHans => i18n::tr(
+                .map_err(|_| {
+                    i18n::tr(
                         self.language,
                         "Invalid volume size. Enter a size of at least 4 KB, such as 100M or 1.5G.",
                     )
-                    .to_owned(),
-                    _ => e.to_string(),
+                    .to_owned()
                 }),
         }
     }
@@ -4607,6 +4775,29 @@ struct DisplayRow {
     encrypted: bool,
 }
 
+/// Folder inside the archive that matches the typed path, or `None` if it does not exist.
+fn resolve_inner_dir(input: &str, entries: &[ArchiveEntry]) -> Option<String> {
+    let wanted = normalize_archive_path(input);
+    if wanted.is_empty() {
+        return Some(String::new());
+    }
+    let mut dirs = std::collections::BTreeSet::new();
+    for entry in entries {
+        let norm = normalize_archive_path(&entry.path);
+        let parts: Vec<&str> = norm.split('/').filter(|s| !s.is_empty()).collect();
+        let take = if entry.is_dir { parts.len() } else { parts.len().saturating_sub(1) };
+        let mut acc = String::new();
+        for part in &parts[..take] {
+            if !acc.is_empty() {
+                acc.push('/');
+            }
+            acc.push_str(part);
+            dirs.insert(acc.clone());
+        }
+    }
+    dirs.into_iter().find(|d| d.eq_ignore_ascii_case(&wanted))
+}
+
 fn normalize_archive_path(path: &str) -> String {
     path.replace('\\', "/")
         .split('/')
@@ -4808,6 +4999,76 @@ fn build_dir_view(entries: &[ArchiveEntry], current_dir: &str, filter_lower: &st
     files.sort_by(|a, b| a.display_name.to_lowercase().cmp(&b.display_name.to_lowercase()));
     out.extend(files);
     out
+}
+
+#[cfg(test)]
+mod followup_tests {
+    use super::*;
+
+    fn entry(path: &str, is_dir: bool) -> ArchiveEntry {
+        ArchiveEntry {
+            path: path.to_owned(),
+            name: path.rsplit('/').next().unwrap_or(path).to_owned(),
+            parent: String::new(),
+            is_dir,
+            size: 0,
+            compressed_size: None,
+            ratio: None,
+            modified: None,
+            encrypted: false,
+            method: None,
+            crc32: None,
+        }
+    }
+
+    #[test]
+    fn inner_dir_resolves_typed_path() {
+        let entries = vec![
+            entry("docs", true),
+            entry("docs/readme.txt", false),
+            entry("src/main.rs", false),
+        ];
+        assert_eq!(resolve_inner_dir("", &entries), Some(String::new()));
+        assert_eq!(resolve_inner_dir("docs", &entries), Some("docs".to_owned()));
+        assert_eq!(resolve_inner_dir("/DOCS/", &entries), Some("docs".to_owned()));
+        assert_eq!(resolve_inner_dir("src", &entries), Some("src".to_owned()));
+        // File paths are not folders.
+        assert_eq!(resolve_inner_dir("docs/readme.txt", &entries), None);
+        assert_eq!(resolve_inner_dir("missing", &entries), None);
+    }
+
+    #[test]
+    fn custom_split_size_uses_number_and_unit() {
+        assert_eq!(split_size_bytes("100", SplitUnit::Mb), Ok(100 * 1024 * 1024));
+        assert_eq!(split_size_bytes("1,5", SplitUnit::Gb), Ok(1_610_612_736));
+        assert_eq!(split_size_bytes("4", SplitUnit::Kb), Ok(4096));
+        assert!(split_size_bytes("1", SplitUnit::Kb).is_err());
+        assert!(split_size_bytes("abc", SplitUnit::Mb).is_err());
+        assert!(split_size_bytes("0", SplitUnit::Mb).is_err());
+    }
+
+    #[test]
+    fn attributes_column_shows_known_flags() {
+        let mut row = DisplayRow {
+            display_name: "a.txt".to_owned(),
+            full_path: "a.txt".to_owned(),
+            is_dir: false,
+            size: 1,
+            compressed_size: None,
+            ratio: None,
+            modified: None,
+            method: None,
+            crc32: None,
+            encrypted: false,
+        };
+        assert_eq!(RustyRarApp::row_values(Language::En, &row)[7], "");
+        row.encrypted = true;
+        assert_eq!(RustyRarApp::row_values(Language::En, &row)[7], "E");
+        row.is_dir = true;
+        assert_eq!(RustyRarApp::row_values(Language::En, &row)[7], "D E");
+        row.encrypted = false;
+        assert_eq!(RustyRarApp::row_values(Language::En, &row)[7], "D");
+    }
 }
 
 #[cfg(test)]

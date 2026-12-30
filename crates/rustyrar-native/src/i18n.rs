@@ -241,6 +241,12 @@ pub fn trf(lang: Language, key: &str, args: &[&str]) -> String {
 }
 
 static UK: &[(&str, &str)] = &[
+    ("Attributes", "Атрибути"),
+    ("Favourites", "Обране"),
+    ("Add Current Archive", "Додати поточний архів"),
+    ("No favourites", "Немає обраного"),
+    ("Test archive after creating", "Перевірити архів після створення"),
+    ("Archive test failed: {}", "Помилка перевірки архіву: {}"),
     ("File", "Файл"),
     ("Options", "Параметри"),
     ("Exit", "Вийти"),
@@ -396,6 +402,12 @@ static UK: &[(&str, &str)] = &[
 ];
 
 static PL: &[(&str, &str)] = &[
+    ("Attributes", "Atrybuty"),
+    ("Favourites", "Ulubione"),
+    ("Add Current Archive", "Dodaj bieżące archiwum"),
+    ("No favourites", "Brak ulubionych"),
+    ("Test archive after creating", "Testuj archiwum po utworzeniu"),
+    ("Archive test failed: {}", "Test archiwum nie powiódł się: {}"),
     ("File", "Plik"),
     ("Options", "Opcje"),
     ("Exit", "Wyjście"),
@@ -551,6 +563,12 @@ static PL: &[(&str, &str)] = &[
 ];
 
 static FA: &[(&str, &str)] = &[
+    ("Attributes", "ویژگی‌ها"),
+    ("Favourites", "علاقه‌مندی‌ها"),
+    ("Add Current Archive", "افزودن آرشیو فعلی"),
+    ("No favourites", "علاقه‌مندی وجود ندارد"),
+    ("Test archive after creating", "آزمایش آرشیو پس از ایجاد"),
+    ("Archive test failed: {}", "آزمایش آرشیو ناموفق بود: {}"),
     ("File", "فایل"),
     ("Options", "گزینه‌ها"),
     ("Exit", "خروج"),
@@ -706,6 +724,12 @@ static FA: &[(&str, &str)] = &[
 ];
 
 static ES: &[(&str, &str)] = &[
+    ("Attributes", "Atributos"),
+    ("Favourites", "Favoritos"),
+    ("Add Current Archive", "Añadir archivo actual"),
+    ("No favourites", "Sin favoritos"),
+    ("Test archive after creating", "Probar archivo después de crearlo"),
+    ("Archive test failed: {}", "Error al probar el archivo: {}"),
     ("File", "Archivo"),
     ("Options", "Opciones"),
     ("Exit", "Salir"),
@@ -862,6 +886,12 @@ static ES: &[(&str, &str)] = &[
 ];
 
 static TR: &[(&str, &str)] = &[
+    ("Attributes", "Öznitelikler"),
+    ("Favourites", "Sık Kullanılanlar"),
+    ("Add Current Archive", "Geçerli Arşivi Ekle"),
+    ("No favourites", "Sık kullanılan yok"),
+    ("Test archive after creating", "Oluşturduktan sonra arşivi test et"),
+    ("Archive test failed: {}", "Arşiv testi başarısız: {}"),
     ("File", "Dosya"),
     ("Options", "Seçenekler"),
     ("Exit", "Çıkış"),
@@ -1018,6 +1048,12 @@ static TR: &[(&str, &str)] = &[
 ];
 
 static DE: &[(&str, &str)] = &[
+    ("Attributes", "Attribute"),
+    ("Favourites", "Favoriten"),
+    ("Add Current Archive", "Aktuelles Archiv hinzufügen"),
+    ("No favourites", "Keine Favoriten"),
+    ("Test archive after creating", "Archiv nach dem Erstellen testen"),
+    ("Archive test failed: {}", "Archivtest fehlgeschlagen: {}"),
     ("File", "Datei"),
     ("Options", "Optionen"),
     ("Exit", "Beenden"),
@@ -1174,6 +1210,12 @@ static DE: &[(&str, &str)] = &[
 ];
 
 static FR: &[(&str, &str)] = &[
+    ("Attributes", "Attributs"),
+    ("Favourites", "Favoris"),
+    ("Add Current Archive", "Ajouter l'archive actuelle"),
+    ("No favourites", "Aucun favori"),
+    ("Test archive after creating", "Tester l'archive après la création"),
+    ("Archive test failed: {}", "Échec du test de l'archive : {}"),
     ("File", "Fichier"),
     ("Options", "Options"),
     ("Exit", "Quitter"),
@@ -1330,6 +1372,12 @@ static FR: &[(&str, &str)] = &[
 ];
 
 static PT: &[(&str, &str)] = &[
+    ("Attributes", "Atributos"),
+    ("Favourites", "Favoritos"),
+    ("Add Current Archive", "Adicionar arquivo atual"),
+    ("No favourites", "Sem favoritos"),
+    ("Test archive after creating", "Testar arquivo após criar"),
+    ("Archive test failed: {}", "Falha no teste do arquivo: {}"),
     ("File", "Arquivo"),
     ("Options", "Opções"),
     ("Exit", "Sair"),
@@ -1486,6 +1534,12 @@ static PT: &[(&str, &str)] = &[
 ];
 
 static RU: &[(&str, &str)] = &[
+    ("Attributes", "Атрибуты"),
+    ("Favourites", "Избранное"),
+    ("Add Current Archive", "Добавить текущий архив"),
+    ("No favourites", "Нет избранных"),
+    ("Test archive after creating", "Проверить архив после создания"),
+    ("Archive test failed: {}", "Ошибка проверки архива: {}"),
     ("File", "Файл"),
     ("Options", "Параметры"),
     ("Exit", "Выход"),
@@ -1642,6 +1696,12 @@ static RU: &[(&str, &str)] = &[
 ];
 
 static ZH_HANT: &[(&str, &str)] = &[
+    ("Attributes", "屬性"),
+    ("Favourites", "我的最愛"),
+    ("Add Current Archive", "加入目前的壓縮檔"),
+    ("No favourites", "沒有我的最愛"),
+    ("Test archive after creating", "建立後測試壓縮檔"),
+    ("Archive test failed: {}", "壓縮檔測試失敗：{}"),
     ("  •  {} selected ({} / {})", "  •  已選取 {} 個（{} / {}）"),
     ("Archive name:", "壓縮檔名稱："),
     ("Archive:", "壓縮檔："),
@@ -1861,6 +1921,12 @@ static ZH_HANT: &[(&str, &str)] = &[
 ];
 
 static ZH_HANS: &[(&str, &str)] = &[
+    ("Attributes", "属性"),
+    ("Favourites", "收藏夹"),
+    ("Add Current Archive", "添加当前压缩包"),
+    ("No favourites", "没有收藏"),
+    ("Test archive after creating", "创建后测试压缩包"),
+    ("Archive test failed: {}", "压缩包测试失败：{}"),
     ("  •  {} selected ({} / {})", "  •  已选择 {} 个（{} / {}）"),
     ("Archive name:", "压缩包名称："),
     ("Archive:", "压缩包："),
@@ -2080,6 +2146,12 @@ static ZH_HANS: &[(&str, &str)] = &[
 ];
 
 static JA: &[(&str, &str)] = &[
+    ("Attributes", "属性"),
+    ("Favourites", "お気に入り"),
+    ("Add Current Archive", "現在のアーカイブを追加"),
+    ("No favourites", "お気に入りなし"),
+    ("Test archive after creating", "作成後にアーカイブをテスト"),
+    ("Archive test failed: {}", "アーカイブのテストに失敗しました: {}"),
     ("File", "ファイル"),
     ("Options", "オプション"),
     ("Exit", "終了"),
@@ -2237,6 +2309,12 @@ static JA: &[(&str, &str)] = &[
 ];
 
 static ID: &[(&str, &str)] = &[
+    ("Attributes", "Atribut"),
+    ("Favourites", "Favorit"),
+    ("Add Current Archive", "Tambahkan arsip saat ini"),
+    ("No favourites", "Tidak ada favorit"),
+    ("Test archive after creating", "Uji arsip setelah dibuat"),
+    ("Archive test failed: {}", "Uji arsip gagal: {}"),
     ("File", "Berkas"),
     ("Commands", "Perintah"),
     ("Tools", "Alat"),
