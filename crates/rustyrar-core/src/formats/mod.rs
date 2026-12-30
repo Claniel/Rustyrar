@@ -1,4 +1,5 @@
 mod add;
+mod rar_end;
 pub mod rar_fmt;
 pub mod sevenz_fmt;
 pub mod sevenz_plan;
@@ -24,40 +25,6 @@ use crate::progress::CancelToken;
 use crate::security::normalize_archive_entry_path;
 use crate::volume::{VolumeSet, old_archive};
 use crate::RustyRarError;
-
-/// Tracks files created during an extraction so they can be removed if the operation is cancelled.
-/// Only files that did not exist before extraction are tracked, so pre-existing files are never deleted.
-pub struct PartialFileGuard {
-    paths: Vec<PathBuf>,
-    cancel: CancelToken,
-}
-
-impl PartialFileGuard {
-    pub fn new(cancel: CancelToken) -> Self {
-        Self {
-            paths: Vec::new(),
-            cancel,
-        }
-    }
-
-    pub fn track(&mut self, path: PathBuf) {
-        self.paths.push(path);
-    }
-
-    pub fn disarm(&mut self) {
-        self.paths.clear();
-    }
-}
-
-impl Drop for PartialFileGuard {
-    fn drop(&mut self) {
-        if self.cancel.is_cancelled() {
-            for p in &self.paths {
-                let _ = fs::remove_file(p);
-            }
-        }
-    }
-}
 
 /// Reported with the name of the archive.
 pub(crate) const EXTRA_DATA: &str = "extra data after the end of the archive was ignored";

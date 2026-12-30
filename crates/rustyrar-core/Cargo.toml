@@ -36,6 +36,7 @@ xattr = "1"
 
 [dev-dependencies]
 serde_json.workspace = true
+sha1 = "0.11"
 
 # `RUSTFLAGS="--cfg path_ids" cargo test` runs the way files are identified on Windows.
 [lints.rust]

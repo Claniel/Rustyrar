@@ -8,7 +8,6 @@ pub mod preview;
 pub mod progress;
 pub mod security;
 pub mod volume;
-mod zone_mark;
 
 use thiserror::Error;
 
@@ -21,12 +20,12 @@ pub use model::{
 };
 pub use ops::{
     add_entries_to_archive, create_archive, extract_archive, extract_archive_checked,
-    extract_archive_with, list_archive, list_archive_cancellable,
+    extract_archive_with, extract_entry_to, list_archive, list_archive_cancellable,
     list_archive_with, preview_entry, preview_entry_with, resolve_extract_destination,
     save_with_utf8_names, test_archive, zip_bomb_ratio,
 };
 pub use progress::{CancelToken, MIN_EVENT_GAP, ProgressEvent, ProgressPhase, ProgressTracker};
-pub use security::{has_hidden_direction, normalize_archive_entry_path, sanitize_extract_path, visible_name};
+pub use security::{has_hidden_direction, normalize_archive_entry_path, visible_name};
 pub use volume::{
     MIN_VOLUME_SIZE, MultiVolumeReader, MultiVolumeWriter, VolumeKind, VolumeSet,
     format_volume_size, parse_volume_size, resolve_volume_set, strip_split_output_suffix,

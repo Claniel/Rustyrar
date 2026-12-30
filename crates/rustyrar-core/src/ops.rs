@@ -4,12 +4,12 @@ use crate::detect::{archive_folder_stem, detect_format, detect_format_with};
 use crate::extract_out::{ConflictHandler, Extractor, ReplaceCheck};
 use crate::formats::{rar_fmt, sevenz_fmt, tar_fmt, zip_fmt, zip_utf8, zstd_fmt};
 use crate::model::{
-    ArchiveFormat, ArchiveListing, CompressionLevel, CreateOptions, ExtractOptions,
-    ExtractTarget, NameEncoding, OperationSummary, PreviewContent, TestSummary,
+    ArchiveFormat, ArchiveListing, CompressionLevel, ConflictChoice, CreateOptions, ExtractOptions,
+    ExtractTarget, ExtractedEntry, NameEncoding, OperationSummary, PreviewContent, TestSummary,
 };
 use crate::progress::{CancelToken, ProgressTracker};
+use crate::security::normalize_archive_entry_path;
 use crate::volume::{VolumeKind, VolumeSet, check_free, check_replaceable, resolve_volume_set};
-use crate::zone_mark::ZoneMark;
 use crate::RustyRarError;
 
 /// Inspect an archive's contents without extracting it to disk.
@@ -54,7 +54,7 @@ fn list(
     let result = match format {
         ArchiveFormat::Zip => zip_fmt::list_zip(archive_path, password, encoding, cancel),
         ArchiveFormat::SevenZ => sevenz_fmt::list_7z(archive_path, password, cancel),
-        ArchiveFormat::Rar => rar_fmt::list_rar(archive_path, password),
+        ArchiveFormat::Rar => rar_fmt::list_rar(archive_path, password, cancel),
         ArchiveFormat::Tar | ArchiveFormat::TarGz | ArchiveFormat::TarZst | ArchiveFormat::Gz => {
             tar_fmt::list_tar(archive_path, format, cancel)
         }
@@ -140,36 +140,7 @@ pub fn extract_archive(
     tracker: &ProgressTracker,
     cancel: &CancelToken,
 ) -> Result<OperationSummary, RustyRarError> {
-    let format = detect_format(&opts.archive_path)?;
-    if matches!(
-        format,
-        ArchiveFormat::Tar | ArchiveFormat::TarGz | ArchiveFormat::TarZst | ArchiveFormat::Gz | ArchiveFormat::Zst | ArchiveFormat::Zip | ArchiveFormat::SevenZ
-    ) {
-        return extract_archive_with(opts, threads, tracker, cancel, None);
-    }
-    let dest_dir = resolve_extract_destination(&opts.archive_path, &opts.target);
-    let pw = opts.password.as_deref().filter(|s| !s.is_empty());
-    let mark = resolve_volume_set(&opts.archive_path)
-        .map(|set| ZoneMark::of_archive(&set.volumes))
-        .unwrap_or_default();
-
-    let result = match format {
-        ArchiveFormat::Rar => rar_fmt::extract_rar(
-            &opts.archive_path,
-            &dest_dir,
-            pw,
-            &opts.selected_entries,
-            opts.overwrite,
-            &mark,
-            tracker,
-            cancel,
-        ),
-        _ => Err(RustyRarError::UnsupportedFormat(format.label().to_owned())),
-    };
-    tracker.set_unmarked_files(mark.missed());
-    let mut summary = cancelled_or(result, cancel)?;
-    summary.unmarked_files = tracker.unmarked_files();
-    Ok(summary)
+    extract_archive_with(opts, threads, tracker, cancel, None)
 }
 
 /// Like `extract_archive`, but `on_conflict` decides about each file that already exists, whatever
@@ -209,6 +180,53 @@ pub fn extract_archive_checked(
     cancelled_or(result, cancel)
 }
 
+/// Extract one entry into `dir`, with the "downloaded from the internet" mark of the archive. Its path is below `dir`
+/// as in the archive.
+///
+/// `entry` is the path as listed by `list_archive`, which detects the encoding of the names. A folder comes with everything in it. If the name occurs several
+/// times, the last entry wins.
+///
+/// Nothing is overwritten: a file whose name is taken gets a number, and a folder joins the one that
+/// is there. An entry that is missing or has to be skipped is an error, and so is a link that would
+/// lead nowhere. The result reports what is skipped inside a folder, and the same notes about the
+/// whole archive as a full extraction, but nothing about other entries.
+pub fn extract_entry_to(
+    archive: &Path,
+    entry: &str,
+    password: Option<&str>,
+    dir: &Path,
+    tracker: &ProgressTracker,
+    cancel: &CancelToken,
+) -> Result<ExtractedEntry, RustyRarError> {
+    let format = detect_format(archive)?;
+    let name = normalize_archive_entry_path(entry)?;
+    let is_one_file = matches!(
+        format,
+        ArchiveFormat::Gz | ArchiveFormat::Zst
+    );
+    // These formats ignore what is selected.
+    let is_listed = || -> Result<bool, RustyRarError> {
+        let listing = list_archive_cancellable(archive, None, NameEncoding::Auto, cancel)?;
+        // The name of the file comes from that of the archive, and can be unsafe too.
+        for path in &listing.unsafe_entries {
+            normalize_archive_entry_path(path)?;
+        }
+        Ok(listing.entries.iter().any(|e| e.path == name))
+    };
+    if name.is_empty() || is_one_file && !is_listed()? {
+        return Err(RustyRarError::EntryNotFound(entry.to_owned()));
+    }
+    let volumes = resolve_volume_set(archive)?;
+    let keep_both = |_: &Path| ConflictChoice::KeepBoth;
+    let selected = [name.clone()];
+    let ex = Extractor::new(dir, false, Some(&keep_both), tracker, cancel)?.for_entry(name);
+    let result = ex.run(|ex| {
+        extract_into(ex, archive, &volumes, format, password, NameEncoding::Auto, &selected, 0)?
+            .finish_entry()
+    });
+    cancelled_or(result, cancel)
+}
+
 /// Give the selected entries, or all, to `ex`, and return it to be finished.
 #[allow(clippy::too_many_arguments)]
 fn extract_into<'a>(
@@ -226,11 +244,11 @@ fn extract_into<'a>(
     let result = match format {
         ArchiveFormat::Zip => zip_fmt::extract_zip(path, pw, encoding, selected, threads, &ex),
         ArchiveFormat::SevenZ => sevenz_fmt::extract_7z(path, pw, selected, &ex),
+        ArchiveFormat::Rar => rar_fmt::extract_rar(path, pw, selected, &ex),
         ArchiveFormat::Tar | ArchiveFormat::TarGz | ArchiveFormat::TarZst | ArchiveFormat::Gz => {
             tar_fmt::extract_tar(path, format, selected, &ex)
         }
         ArchiveFormat::Zst => zstd_fmt::extract_zst(path, &ex),
-        _ => Err(RustyRarError::UnsupportedFormat(format.label().to_owned())),
     };
     hint_at_lost_volume(result, volumes)?;
     Ok(ex)
@@ -390,9 +408,10 @@ pub fn add_entries_to_archive(
         .prefix("rustyrar-add-")
         .tempdir()
         .map_err(|e| RustyRarError::Other(format!("failed to create staging dir: {e}")))?;
+    let staging = Staging(staging);
     let extract_opts = ExtractOptions {
         archive_path: archive_path.to_path_buf(),
-        target: ExtractTarget::Custom(staging.path().to_path_buf()),
+        target: ExtractTarget::Custom(staging.0.path().to_path_buf()),
         password: None,
         selected_entries: Vec::new(),
         overwrite: false,
@@ -404,7 +423,7 @@ pub fn add_entries_to_archive(
         &ProgressTracker::noop("add-stage"),
         cancel,
     )
-    .map_err(|e| without_folder(e, staging.path()))?;
+    .map_err(|e| without_folder(e, staging.0.path()))?;
     // It would be missing in the new archive.
     if let Some(entry) = unpacked.skipped.first() {
         return Err(RustyRarError::InvalidInput(format!(
@@ -412,16 +431,9 @@ pub fn add_entries_to_archive(
             entry.path, entry.reason
         )));
     }
-    // Several threads unpack a ZIP, and of two files with the same name only one can arrive.
-    if count_files(staging.path())? < listing.entries.iter().filter(|e| !e.is_dir).count() {
-        return Err(RustyRarError::InvalidInput(
-            "cannot add entries to this archive: some of its files have the same name on this disk"
-                .to_owned(),
-        ));
-    }
 
     let mut rebuild_inputs: Vec<PathBuf> = Vec::new();
-    for entry in std::fs::read_dir(staging.path())? {
+    for entry in std::fs::read_dir(staging.0.path())? {
         rebuild_inputs.push(entry?.path());
     }
     rebuild_inputs.extend(inputs.iter().cloned());
@@ -480,18 +492,30 @@ pub fn add_entries_to_archive(
         }
         Err(err) => {
             let _ = std::fs::remove_file(&tmp_out);
-            Err(without_folder(err, staging.path()))
+            Err(without_folder(err, staging.0.path()))
         }
     }
 }
 
-fn count_files(folder: &Path) -> Result<usize, RustyRarError> {
-    let mut count = 0;
-    for entry in walkdir::WalkDir::new(folder) {
-        let entry = entry.map_err(|e| RustyRarError::Io(e.into()))?;
-        count += usize::from(!entry.file_type().is_dir());
+/// The folder for what is unpacked. It is removed also if there are read-only folders in it.
+struct Staging(tempfile::TempDir);
+
+impl Drop for Staging {
+    fn drop(&mut self) {
+        #[cfg(unix)]
+        make_writable(self.0.path());
     }
-    Ok(count)
+}
+
+#[cfg(unix)]
+fn make_writable(folder: &Path) {
+    use std::os::unix::fs::PermissionsExt;
+    let _ = std::fs::set_permissions(folder, std::fs::Permissions::from_mode(0o700));
+    for entry in std::fs::read_dir(folder).into_iter().flatten().flatten() {
+        if entry.file_type().is_ok_and(|kind| kind.is_dir()) {
+            make_writable(&entry.path());
+        }
+    }
 }
 
 /// Names files as they are in the archive, and not in the temporary folder that they were unpacked to.
@@ -562,6 +586,23 @@ pub fn preview_entry_with(
         ArchiveFormat::Zst => zstd_fmt::preview_zst(archive_path, entry_path),
     };
     hint_at_lost_volume(result, &volumes)
+}
+
+#[cfg(all(test, unix))]
+#[test]
+fn a_read_only_folder_does_not_stay_in_the_temporary_folder() {
+    use std::os::unix::fs::PermissionsExt;
+    let staging = Staging(tempfile::tempdir().unwrap());
+    let path = staging.0.path().to_owned();
+    for name in ["a", "a/b"] {
+        std::fs::create_dir(path.join(name)).unwrap();
+        std::fs::write(path.join(name).join("file"), name).unwrap();
+    }
+    for name in ["a/b", "a"] {
+        std::fs::set_permissions(path.join(name), std::fs::Permissions::from_mode(0o555)).unwrap();
+    }
+    drop(staging);
+    assert!(!path.exists());
 }
 
 #[cfg(test)]

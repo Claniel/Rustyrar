@@ -1505,7 +1505,7 @@ impl RustyRarApp {
 
         let disk_paths: Vec<PathBuf> = match entries
             .iter()
-            .map(|e| rustyrar_core::sanitize_extract_path(&temp_dir, e))
+            .map(|e| rustyrar_core::normalize_archive_entry_path(e).map(|path| temp_dir.join(path)))
             .collect::<Result<Vec<_>, _>>()
         {
             Ok(paths) => paths,
