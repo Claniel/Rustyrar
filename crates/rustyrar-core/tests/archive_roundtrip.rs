@@ -1,15 +1,19 @@
 use rustyrar_core::{
     ArchiveFormat, CancelToken, CompressionLevel, CreateOptions, ExtractOptions, ExtractTarget,
-    NameEncoding, PreviewContent, ProgressTracker, RustyRarError, VolumeKind, archive_folder_stem,
-    add_entries_to_archive, create_archive, extract_archive, list_archive, list_archive_with,
-    preview_entry, preview_entry_with, resolve_volume_set, save_with_utf8_names, test_archive,
-
+    MIN_EVENT_GAP, NameEncoding, PreviewContent, ProgressTracker, RustyRarError, VolumeKind,
+    add_entries_to_archive, archive_folder_stem, create_archive, extract_archive, list_archive,
+    list_archive_with, preview_entry, preview_entry_with, resolve_volume_set, save_with_utf8_names,
+    test_archive,
 };
 use std::fs;
 use std::io::Write;
 use std::sync::Arc;
 use std::sync::atomic::{AtomicU64, Ordering};
+use std::time::Duration;
 use tempfile::TempDir;
+
+/// Longer than the time without progress events that every tracker keeps between two of them.
+const GAP: Duration = MIN_EVENT_GAP.saturating_mul(2);
 
 fn seed_sample_tree(root: &std::path::Path) -> Vec<std::path::PathBuf> {
     let sub = root.join("project").join("src");
@@ -516,8 +520,8 @@ fn cancel_while_running_is_reported_as_cancelled() {
                 trigger.cancel();
             }
         });
-        // Progress is reported at most every 60 ms, counted from the creation of the tracker.
-        std::thread::sleep(std::time::Duration::from_millis(80));
+        // Progress is reported at most once in `MIN_EVENT_GAP`, counted from the creation of the tracker.
+        std::thread::sleep(GAP);
         let res = create_archive(
             &CreateOptions {
                 inputs: vec![input.clone()],
@@ -570,8 +574,8 @@ fn existing_archive_is_replaced_only_when_the_new_one_is_complete() {
                 trigger.cancel();
             }
         });
-        // Progress is reported at most every 60 ms, counted from the creation of the tracker.
-        std::thread::sleep(std::time::Duration::from_millis(80));
+        // Progress is reported at most once in `MIN_EVENT_GAP`, counted from the creation of the tracker.
+        std::thread::sleep(GAP);
         let res = create_archive(&opts, &tracker, &cancel);
         assert!(
             matches!(res, Err(RustyRarError::Cancelled)),
@@ -789,19 +793,18 @@ fn extraction_cancel_leaves_no_partial_files() {
         let trigger = cancel2.clone();
         let bytes_at_cancel = Arc::new(AtomicU64::new(0));
         let fired = bytes_at_cancel.clone();
-        // Progress is reported at most every 60 ms. Sleeping longer than that before the start,
+        // Progress callbacks are throttled. Sleeping longer than that before the start,
         // and again in the callback before any byte is written, makes the first write report
         // progress however fast the machine is.
-        let gap = std::time::Duration::from_millis(80);
         let tracker = ProgressTracker::new("extract", 0, 0, move |ev| {
             if ev.bytes_done == 0 {
-                std::thread::sleep(gap);
+                std::thread::sleep(GAP);
             } else if ev.files_done == 0 {
                 fired.store(ev.bytes_done, Ordering::SeqCst);
                 trigger.cancel();
             }
         });
-        std::thread::sleep(gap);
+        std::thread::sleep(GAP);
 
         let res = extract_archive(
             &ExtractOptions {
