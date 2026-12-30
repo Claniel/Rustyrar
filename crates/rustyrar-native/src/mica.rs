@@ -661,7 +661,7 @@ fn toggle_maximized(ctx: &egui::Context) {
 
 /// Buttons of each kind of window, from right to left.
 pub const MAIN_CAPTION: &[&str] = &["Close", "Maximize", "Minimize"];
-pub const QUICK_CAPTION: &[&str] = &["Close", "Minimize"];
+pub const QUICK_CAPTION: &[&str] = &["Close", "Maximize", "Minimize"];
 const DIALOG_CAPTION: &[&str] = &["Close"];
 
 /// Minimize, maximize and close, drawn on the window itself.

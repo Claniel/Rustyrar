@@ -2133,6 +2133,7 @@ impl RustyRarApp {
 
     /// Progress window opened from the Explorer menu.
     fn draw_quick_mode(&mut self, ctx: &egui::Context) {
+        mica::resize_edges(ctx);
         let (busy, status, done, had_error, has_warning, pct, cur_file, stats, summary) = {
             let s = self.shared.lock().unwrap();
             let summary = match &s.result {
@@ -2230,8 +2231,8 @@ impl RustyRarApp {
                 .show_separator_line(false)
                 .show(ctx, |ui| {
                     let rect = ui.max_rect();
-                    mica::drag_zone(ui, rect, false);
-                    let text = Rect::from_min_max(rect.min + vec2(20.0, 0.0), rect.max - vec2(100.0, 0.0));
+                    mica::drag_zone(ui, rect, true);
+                    let text = Rect::from_min_max(rect.min + vec2(20.0, 0.0), rect.max - vec2(146.0, 0.0));
                     mica::text_in(ui, text, heading, FontId::proportional(12.0), p.sub, Align2::LEFT_CENTER);
                     mica::caption_buttons(ui, &p, lang, mica::QUICK_CAPTION);
                 });
@@ -2266,6 +2267,9 @@ impl RustyRarApp {
                     let label = i18n::tr(lang, if paused { "Resume" } else { "Pause" });
                     if mica::button(&mut ui, &p, label, None, Kind::Primary, can_pause, W).clicked() {
                         self.cancel.set_paused(!paused);
+                    }
+                    if mica::button(&mut ui, &p, i18n::tr(lang, "Background"), None, Kind::Normal, true, W).clicked() {
+                        ctx.send_viewport_cmd(egui::ViewportCommand::Minimized(true));
                     }
                 } else {
                     let close = i18n::tr(lang, "Close");
@@ -4342,21 +4346,33 @@ impl QuickStats {
             format!("{} / {}", fmt_bytes(self.bytes.0), fmt_bytes(self.bytes.1)),
         );
         let (row, _) = ui.allocate_exact_size(vec2(ui.available_width(), 38.0), Sense::hover());
+        // A narrow window uses a smaller value font and gives the processed size more room,
+        // so none of the values is cut off.
+        let narrow = row.width() < 460.0;
+        let value_size = if narrow { 13.0 } else { 14.0 };
         // The processed size is the longest value, so it gets the widest column.
+        let shares = if narrow {
+            [0.17, 0.17, 0.16, 0.15, 0.35]
+        } else {
+            [0.18, 0.18, 0.16, 0.18, 0.30]
+        };
         let mut x = row.left();
-        for (label, value, share) in [
-            ("Elapsed", elapsed, 0.18),
-            ("Time left", left, 0.18),
-            ("Speed", speed, 0.16),
-            ("Files", files, 0.18),
-            ("Processed", bytes, 0.30),
-        ] {
+        for ((label, value), share) in [
+            ("Elapsed", elapsed),
+            ("Time left", left),
+            ("Speed", speed),
+            ("Files", files),
+            ("Processed", bytes),
+        ]
+        .into_iter()
+        .zip(shares)
+        {
             let w = row.width() * share;
             let top = Rect::from_min_size(pos2(x, row.top()), vec2(w - 8.0, 17.0));
             let label = i18n::tr(lang, label);
             mica::text_in(ui, top, label, FontId::proportional(12.0), p.sub, Align2::LEFT_CENTER);
             let bottom = Rect::from_min_size(pos2(x, row.top() + 18.0), vec2(w - 4.0, 20.0));
-            mica::text_in(ui, bottom, &value, mica::semibold(14.0), p.text, Align2::LEFT_CENTER);
+            mica::text_in(ui, bottom, &value, mica::semibold(value_size), p.text, Align2::LEFT_CENTER);
             x += w;
         }
     }
@@ -4509,15 +4525,15 @@ fn main() -> eframe::Result<()> {
             [1160.0, 720.0]
         })
         .with_min_inner_size(if is_quick {
-            [520.0, 282.0]
+            [440.0, 282.0]
         } else {
             [720.0, 460.0]
         })
         // On Windows the app draws the title bar and Windows paints the background (Mica).
         .with_decorations(!mica::CUSTOM_FRAME)
         .with_transparent(cfg!(windows))
-        .with_resizable(!is_quick)
-        .with_maximize_button(!is_quick);
+        .with_resizable(true)
+        .with_maximize_button(true);
     if let Some(icon) = load_icon() {
         viewport = viewport.with_icon(icon);
     }
