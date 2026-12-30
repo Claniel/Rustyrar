@@ -69,6 +69,7 @@ jobs:
             -ov -format UDZO \
             "target/release/RustyRAR-v${VER}-macos-universal.dmg"
           rm -rf "$STAGING"
+          cp "target/release/RustyRAR-v${VER}-macos-universal.dmg" "target/release/RustyRAR-macos-universal.dmg"
 
       - name: Attach DMG to release
         env:
@@ -76,7 +77,9 @@ jobs:
         run: |
           TAG="${{ steps.tag.outputs.tag }}"
           VER="${{ steps.version.outputs.version }}"
-          gh release upload "$TAG" --repo "${{ github.repository }}" "target/release/RustyRAR-v${VER}-macos-universal.dmg" --clobber
+          gh release upload "$TAG" --repo "${{ github.repository }}" \
+            "target/release/RustyRAR-v${VER}-macos-universal.dmg" \
+            "target/release/RustyRAR-macos-universal.dmg" --clobber
 
       - name: Refresh SHA-256 list
         env:

@@ -70,11 +70,19 @@ jobs:
           $ver = "${{ steps.version.outputs.version }}"
           makensis "/DAPP_VERSION=$ver" "/DOUT_FILE=..\target\release\RustyRAR-v$ver-windows-x64-setup.exe" "scripts\installer.nsi"
 
+      - name: Stage version-agnostic installer copy
+        shell: pwsh
+        run: |
+          $ver = "${{ steps.version.outputs.version }}"
+          Copy-Item "target/release/RustyRAR-v$ver-windows-x64-setup.exe" "target/release/RustyRAR-windows-x64-setup.exe" -Force
+
       - name: Upload Windows installer artifact
         uses: actions/upload-artifact@v7
         with:
           name: windows-installer
-          path: target/release/RustyRAR-v${{ steps.version.outputs.version }}-windows-x64-setup.exe
+          path: |
+            target/release/RustyRAR-v${{ steps.version.outputs.version }}-windows-x64-setup.exe
+            target/release/RustyRAR-windows-x64-setup.exe
           if-no-files-found: error
 
   gate-macos:
@@ -139,12 +147,15 @@ jobs:
             -ov -format UDZO \
             "target/release/RustyRAR-v${VER}-macos-universal.dmg"
           rm -rf "$STAGING"
+          cp "target/release/RustyRAR-v${VER}-macos-universal.dmg" "target/release/RustyRAR-macos-universal.dmg"
 
       - name: Upload macOS DMG artifact
         uses: actions/upload-artifact@v7
         with:
           name: macos-dmg
-          path: target/release/RustyRAR-v${{ steps.version.outputs.version }}-macos-universal.dmg
+          path: |
+            target/release/RustyRAR-v${{ steps.version.outputs.version }}-macos-universal.dmg
+            target/release/RustyRAR-macos-universal.dmg
           if-no-files-found: error
 
   release:
