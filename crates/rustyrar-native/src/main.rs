@@ -9,6 +9,7 @@ mod i18n;
 #[cfg(target_os = "macos")]
 mod macos_open;
 mod mica;
+mod rtl;
 #[cfg(windows)]
 mod updater;
 
@@ -177,6 +178,29 @@ fn system_fonts(lang: Language) -> egui::FontDefinitions {
             .or_default()
             .insert(0, "consola".into());
     }
+    // Persian and Arabic letters, so a Persian interface shows joined letters.
+    let persian = [
+        "C:\\Windows\\Fonts\\tahoma.ttf",
+        "C:\\Windows\\Fonts\\arial.ttf",
+        "C:\\Windows\\Fonts\\ARIALUNI.TTF",
+    ];
+    for path in persian {
+        if let Ok(bytes) = std::fs::read(path) {
+            let name: String = path.rsplit('\\').next().unwrap_or("persian").to_owned();
+            fonts.font_data.insert(name.clone().into(), FontData::from_owned(bytes));
+            fonts
+                .families
+                .entry(FontFamily::Proportional)
+                .or_default()
+                .push(name.clone().into());
+            fonts
+                .families
+                .entry(FontFamily::Monospace)
+                .or_default()
+                .push(name.into());
+            break;
+        }
+    }
     // Chinese, Japanese and Korean glyphs, so a CJK interface shows no empty boxes.
     // Latin text still uses the fonts above, because these fonts are added last.
     // A Japanese interface gets a Japanese font first, so the glyph shapes fit.
@@ -294,13 +318,13 @@ enum SplitPreset {
 impl SplitPreset {
     fn label(self, lang: Language) -> String {
         match self {
-            Self::None => i18n::tr(lang, "Single file").to_owned(),
+            Self::None => i18n::tr_ui(lang, "Single file").to_owned(),
             Self::Mb10 => "10 MB".to_owned(),
             Self::Mb100 => "100 MB".to_owned(),
             Self::Mb700 => "700 MB (CD)".to_owned(),
             Self::Gb2 => "2 GB".to_owned(),
             Self::Gb4 => "4 GB (FAT32)".to_owned(),
-            Self::Custom => i18n::tr(lang, "Custom").to_owned(),
+            Self::Custom => i18n::tr_ui(lang, "Custom").to_owned(),
         }
     }
 }
@@ -1084,7 +1108,8 @@ impl RustyRarApp {
         let ask = i18n::trf(lang, "Enter the password for {}", &[&name]);
         ui.add(egui::Label::new(RichText::new(ask).size(13.0)).truncate());
         let width = ui.available_width();
-        let secret = Some((&mut prompt.visible, i18n::tr(lang, "Show password")));
+        let show_password = i18n::tr_ui(lang, "Show password");
+        let secret = Some((&mut prompt.visible, show_password.as_str()));
         let field = mica::text_field(ui, p, &mut prompt.input, "", width, secret);
         if !prompt.focused {
             field.request_focus();
@@ -1094,7 +1119,7 @@ impl RustyRarApp {
             ui.horizontal(|ui| {
                 let (r, _) = ui.allocate_exact_size(Vec2::splat(16.0), Sense::hover());
                 mica::icon(ui.painter(), r.center(), 14.0, Icon::Warn, p.error);
-                let wrong = i18n::tr(lang, "Incorrect password. Try again.");
+                let wrong = i18n::tr_ui(lang, "Incorrect password. Try again.");
                 ui.label(RichText::new(wrong).size(13.0).color(p.error));
             });
         }
@@ -1463,7 +1488,7 @@ impl RustyRarApp {
             s.had_error = !ok;
             if ok {
                 s.progress_pct = 100.0;
-                s.status = i18n::tr(lang, "The files are ready.").to_owned();
+                s.status = i18n::tr_ui(lang, "The files are ready.").to_owned();
                 s.drag_out_files = Some(disk_paths);
             } else if let Some(e) = err_msg {
                 s.status = e;
@@ -1858,7 +1883,7 @@ impl RustyRarApp {
     /// A job that is cancelled by then keeps them all.
     fn delete_sources(inputs: &[PathBuf], cancel: &CancelToken, lang: Language) -> Result<(), String> {
         if cancel.is_cancelled() {
-            return Err(i18n::tr(lang, SOURCE_KEPT).to_owned());
+            return Err(i18n::tr_ui(lang, SOURCE_KEPT).to_owned());
         }
         for p in inputs {
             let res = if p.is_dir() {
@@ -1889,7 +1914,7 @@ impl RustyRarApp {
             s.had_error = false;
             s.progress_pct = 0.0;
             s.current_file.clear();
-            s.status = i18n::tr(self.language, "Saving a copy with UTF-8 names...").to_owned();
+            s.status = i18n::tr_ui(self.language, "Saving a copy with UTF-8 names...").to_owned();
         }
         thread::spawn(move || {
             let tracker = Self::make_tracker("copy", shared.clone());
@@ -1928,7 +1953,7 @@ impl RustyRarApp {
             let name = archive_path.file_name().unwrap_or_default().to_string_lossy().into_owned();
             s.archive_name = name;
             s.target_name.clear();
-            s.status = i18n::tr(lang, "Testing archive integrity...").to_owned();
+            s.status = i18n::tr_ui(lang, "Testing archive integrity...").to_owned();
         }
         thread::spawn(move || {
             let tracker = Self::make_tracker("test", shared.clone());
@@ -1980,15 +2005,15 @@ impl RustyRarApp {
                     if self.cancel.is_cancelled() =>
                 {
                     // A cancel can arrive when the archive is already complete.
-                    let kept = i18n::tr(self.language, SOURCE_KEPT);
+                    let kept = i18n::tr_ui(self.language, SOURCE_KEPT);
                     let mut warning = None;
                     let msg = match res {
                         OpResult::Create(Err(e)) if e == kept || e.starts_with(DELETE_FAILED) => e,
                         OpResult::Extract(_, unmarked) => {
                             warning = unmarked_warning(self.language, unmarked);
-                            add_warning(i18n::tr(self.language, "Operation cancelled").to_owned(), warning.clone())
+                            add_warning(i18n::tr_ui(self.language, "Operation cancelled").to_owned(), warning.clone())
                         }
-                        _ => i18n::tr(self.language, "Operation cancelled").to_owned(),
+                        _ => i18n::tr_ui(self.language, "Operation cancelled").to_owned(),
                     };
                     self.shared.lock().unwrap().status = msg.clone();
                     // A toast is green, so a warning goes to the error line.
@@ -2208,7 +2233,7 @@ impl RustyRarApp {
                 || rustyrar_core::detect_by_extension(output).is_ok_and(|f| f == ArchiveFormat::Rar));
         let archive_name = archive.file_name().unwrap_or_default().to_string_lossy().into_owned();
         let frac = if done && !had_error { 1.0 } else { (pct / 100.0).clamp(0.0, 1.0) };
-        let heading = i18n::tr(lang, if asking { "Password required" } else { heading });
+        let heading = i18n::tr_ui(lang, if asking { "Password required" } else { heading });
         let title = if busy {
             format!("{:.0}% — {archive_name}", frac * 100.0)
         } else {
@@ -2252,27 +2277,27 @@ impl RustyRarApp {
                     UiBuilder::new().max_rect(inner).layout(Layout::right_to_left(Align::Center)),
                 );
                 const W: f32 = 112.0;
-                let cancel = i18n::tr(lang, "Cancel");
+                let cancel = i18n::tr_ui(lang, "Cancel");
                 if asking {
                     if mica::button(&mut ui, &p, cancel, None, Kind::Normal, true, W).clicked() {
                         answer = Some(false);
                     }
-                    if mica::button(&mut ui, &p, i18n::tr(lang, "OK"), None, Kind::Primary, true, W).clicked() {
+                    if mica::button(&mut ui, &p, i18n::tr_ui(lang, "OK"), None, Kind::Primary, true, W).clicked() {
                         answer = Some(true);
                     }
                 } else if busy {
                     if mica::button(&mut ui, &p, cancel, None, Kind::Normal, true, W).clicked() {
                         self.cancel.cancel();
                     }
-                    let label = i18n::tr(lang, if paused { "Resume" } else { "Pause" });
+                    let label = i18n::tr_ui(lang, if paused { "Resume" } else { "Pause" });
                     if mica::button(&mut ui, &p, label, None, Kind::Primary, can_pause, W).clicked() {
                         self.cancel.set_paused(!paused);
                     }
-                    if mica::button(&mut ui, &p, i18n::tr(lang, "Background"), None, Kind::Normal, true, W).clicked() {
+                    if mica::button(&mut ui, &p, i18n::tr_ui(lang, "Background"), None, Kind::Normal, true, W).clicked() {
                         ctx.send_viewport_cmd(egui::ViewportCommand::Minimized(true));
                     }
                 } else {
-                    let close = i18n::tr(lang, "Close");
+                    let close = i18n::tr_ui(lang, "Close");
                     if mica::button(&mut ui, &p, close, None, Kind::Normal, true, W).clicked() {
                         ctx.send_viewport_cmd(egui::ViewportCommand::Close);
                     }
@@ -2336,7 +2361,7 @@ impl RustyRarApp {
                                 let (r, _) = ui.allocate_exact_size(Vec2::splat(20.0), Sense::hover());
                                 mica::icon(ui.painter(), r.center(), 18.0, Icon::Warn, p.error);
                                 ScrollArea::vertical().max_height(70.0).show(ui, |ui| {
-                                    ui.add(egui::Label::new(status.as_str()).wrap());
+                                    ui.add(egui::Label::new(rtl::display(status.as_str()).into_owned()).wrap());
                                 });
                             });
                         });
@@ -2345,13 +2370,13 @@ impl RustyRarApp {
                     progress_bar(ui, &p, ui.available_width(), frac, color);
                     let (line, _) = ui.allocate_exact_size(vec2(ui.available_width(), 20.0), Sense::hover());
                     let (text, color) = if paused {
-                        (i18n::tr(lang, "Paused"), p.sub)
+                        (i18n::tr_ui(lang, "Paused"), p.sub)
                     } else if busy {
-                        (cur_file.as_str(), p.text)
+                        (cur_file.clone(), p.text)
                     } else if cancelled {
-                        (status.as_str(), p.text)
+                        (status.clone(), p.text)
                     } else {
-                        (status.as_str(), p.ok)
+                        (status.clone(), p.ok)
                     };
                     mica::text_in(ui, line, text, FontId::proportional(13.0), color, Align2::LEFT_CENTER);
                     ui.add_space(4.0);
@@ -2498,7 +2523,9 @@ impl RustyRarApp {
         }
         ui.add_space(4.0);
         let name = l.archive_path.file_name().unwrap_or_default().to_string_lossy();
+        let name = rtl::display(&name).into_owned();
         let folder = l.archive_path.parent().map(|f| f.display().to_string()).unwrap_or_default();
+        let folder = rtl::display(&folder).into_owned();
         ui.add(egui::Label::new(RichText::new(name).font(mica::semibold(19.0))).truncate());
         ui.add(egui::Label::new(RichText::new(folder).size(13.0).color(p.sub)).truncate());
         ui.add_space(12.0);
@@ -2532,7 +2559,7 @@ impl RustyRarApp {
                     for (label, value) in facts {
                         let (row, _) = ui.allocate_exact_size(vec2(full, 21.0), Sense::hover());
                         let font = FontId::proportional(13.0);
-                        mica::text_in(ui, row, i18n::tr(lang, label), font.clone(), p.sub, Align2::LEFT_CENTER);
+                        mica::text_in(ui, row, i18n::tr_ui(lang, label), font.clone(), p.sub, Align2::LEFT_CENTER);
                         mica::text_in(ui, row, &value, font, p.text, Align2::RIGHT_CENTER);
                     }
 
@@ -2591,7 +2618,7 @@ impl RustyRarApp {
                 ("Extract to Folder", None, Kind::Normal, Action::ExtractFolder),
                 ("Extract To...", None, Kind::Normal, Action::ExtractTo),
             ] {
-                if mica::button(ui, p, i18n::tr(lang, label), icon, kind, ready, full).clicked() {
+                if mica::button(ui, p, i18n::tr_ui(lang, label), icon, kind, ready, full).clicked() {
                     action = Some(act);
                 }
             }
@@ -2629,7 +2656,7 @@ impl RustyRarApp {
                 if i > 0 {
                     ui.label(RichText::new("›").color(p.sub));
                 }
-                let text = RichText::new(label).size(13.0);
+                let text = RichText::new(rtl::display(&label).into_owned()).size(13.0);
                 let text = if i == last {
                     text.font(mica::semibold(13.0)).color(p.text)
                 } else {
@@ -2655,9 +2682,9 @@ impl RustyRarApp {
     ) -> Option<Action> {
         let lang = self.language;
         let label = |encoding: NameEncoding| {
-            let name = i18n::tr(lang, encoding.label());
+            let name = i18n::tr_ui(lang, encoding.label());
             if encoding == NameEncoding::Auto && self.name_encoding == NameEncoding::Auto {
-                format!("{name} ({})", i18n::tr(lang, used.label()))
+                format!("{name} ({})", i18n::tr_ui(lang, used.label()))
             } else {
                 name.to_owned()
             }
@@ -2671,7 +2698,7 @@ impl RustyRarApp {
         ui.add_enabled_ui(ready, |ui| {
             let mut action = None;
             let mut chosen = self.name_encoding;
-            ui.label(RichText::new(i18n::tr(lang, "File name encoding")).size(13.0).color(p.sub));
+            ui.label(RichText::new(i18n::tr_ui(lang, "File name encoding")).size(13.0).color(p.sub));
             egui::ComboBox::from_id_salt("name_encoding")
                 .width(170.0)
                 .height(360.0)
@@ -2684,7 +2711,7 @@ impl RustyRarApp {
             if chosen != self.name_encoding {
                 action = Some(Action::SetNameEncoding(chosen));
             }
-            let save = i18n::tr(lang, "Save a copy with UTF-8 names");
+            let save = i18n::tr_ui(lang, "Save a copy with UTF-8 names");
             if mica::button(ui, p, save, None, Kind::Normal, ready, 0.0).clicked() {
                 action = Some(Action::SaveUtf8Copy);
             }
@@ -2780,7 +2807,7 @@ impl RustyRarApp {
         let (head, _) = ui.allocate_exact_size(vec2(width, 32.0), Sense::hover());
         for (i, cell) in cells(head).into_iter().enumerate() {
             if share(i) > 0.0 {
-                let label = i18n::tr(lang, COLS[i].0);
+                let label = i18n::tr_ui(lang, COLS[i].0);
                 mica::text_in(ui, cell, label, FontId::proportional(12.0), p.sub, align(i));
             }
         }
@@ -2791,7 +2818,7 @@ impl RustyRarApp {
         if rows.is_empty() && !show_up {
             ui.add_space(40.0);
             ui.vertical_centered(|ui| {
-                ui.label(RichText::new(i18n::tr(lang, "Nothing to show")).color(p.sub));
+                ui.label(RichText::new(i18n::tr_ui(lang, "Nothing to show")).color(p.sub));
             });
             return action;
         }
@@ -2879,14 +2906,14 @@ impl RustyRarApp {
                         for (label, act) in
                             [("Extract Here", Action::ExtractHere), ("Extract To...", Action::ExtractTo)]
                         {
-                            if ui.add_enabled(ready, egui::Button::new(i18n::tr(lang, label))).clicked() {
+                            if ui.add_enabled(ready, egui::Button::new(i18n::tr_ui(lang, label))).clicked() {
                                 ui.close_menu();
                                 action = Some(act);
                             }
                         }
                         #[cfg(windows)]
                         if ui
-                            .add_enabled(ready, egui::Button::new(i18n::tr(lang, "Copy")))
+                            .add_enabled(ready, egui::Button::new(i18n::tr_ui(lang, "Copy")))
                             .clicked()
                         {
                             ui.close_menu();
@@ -2895,7 +2922,7 @@ impl RustyRarApp {
                     });
                     // The full name only matters when the column cuts it.
                     if cut {
-                        resp.on_hover_text_at_pointer(name);
+                        resp.on_hover_text_at_pointer(rtl::display(name).into_owned());
                     }
                 }
             });
@@ -2959,11 +2986,11 @@ impl RustyRarApp {
     /// Text of every column after the name.
     fn row_values(lang: Language, row: &DisplayRow) -> [String; 7] {
         let kind = if row.is_dir {
-            i18n::tr(lang, "File folder").to_owned()
+            i18n::tr_ui(lang, "File folder").to_owned()
         } else {
             let base = row.display_name.rsplit('/').next().unwrap_or(&row.display_name);
             base.rsplit_once('.').map_or_else(
-                || i18n::tr(lang, "File").to_owned(),
+                || i18n::tr_ui(lang, "File").to_owned(),
                 |(_, ext)| i18n::trf(lang, "{} File", &[&ext.to_ascii_uppercase()]),
             )
         };
@@ -3139,17 +3166,17 @@ impl RustyRarApp {
             ui.label(RichText::new(line).size(13.0).color(p.sub));
             ui.add_space(6.0);
             ui.label(
-                RichText::new(i18n::tr(lang, "Free some space, or choose another folder."))
+                RichText::new(i18n::tr_ui(lang, "Free some space, or choose another folder."))
                     .size(13.0)
                     .color(p.sub),
             );
             mica::dialog_footer(ui, p, |ui| {
-                done |= mica::button(ui, p, i18n::tr(lang, "Cancel"), None, Kind::Normal, true, 112.0)
+                done |= mica::button(ui, p, i18n::tr_ui(lang, "Cancel"), None, Kind::Normal, true, 112.0)
                     .clicked();
                 go |= mica::button(
                     ui,
                     p,
-                    i18n::tr(lang, "Extract anyway"),
+                    i18n::tr_ui(lang, "Extract anyway"),
                     None,
                     Kind::Primary,
                     true,
@@ -3187,17 +3214,17 @@ impl RustyRarApp {
             ui.label(RichText::new(line).size(14.0).color(p.text));
             ui.add_space(4.0);
             ui.label(
-                RichText::new(i18n::tr(lang, "It may take a long time and a lot of disk space. Continue?"))
+                RichText::new(i18n::tr_ui(lang, "It may take a long time and a lot of disk space. Continue?"))
                     .size(13.0)
                     .color(p.sub),
             );
             mica::dialog_footer(ui, p, |ui| {
-                done |= mica::button(ui, p, i18n::tr(lang, "Cancel"), None, Kind::Normal, true, 112.0)
+                done |= mica::button(ui, p, i18n::tr_ui(lang, "Cancel"), None, Kind::Normal, true, 112.0)
                     .clicked();
                 go |= mica::button(
                     ui,
                     p,
-                    i18n::tr(lang, "Extract anyway"),
+                    i18n::tr_ui(lang, "Extract anyway"),
                     None,
                     Kind::Primary,
                     true,
@@ -3235,17 +3262,17 @@ impl RustyRarApp {
             ui.label(RichText::new(line).size(14.0).color(p.text));
             ui.add_space(4.0);
             ui.label(
-                RichText::new(i18n::tr(lang, "It may expand to a huge size and fill the disk. Continue?"))
+                RichText::new(i18n::tr_ui(lang, "It may expand to a huge size and fill the disk. Continue?"))
                     .size(13.0)
                     .color(p.sub),
             );
             mica::dialog_footer(ui, p, |ui| {
-                done |= mica::button(ui, p, i18n::tr(lang, "Cancel"), None, Kind::Normal, true, 112.0)
+                done |= mica::button(ui, p, i18n::tr_ui(lang, "Cancel"), None, Kind::Normal, true, 112.0)
                     .clicked();
                 go |= mica::button(
                     ui,
                     p,
-                    i18n::tr(lang, "Extract anyway"),
+                    i18n::tr_ui(lang, "Extract anyway"),
                     None,
                     Kind::Primary,
                     true,
@@ -3293,22 +3320,22 @@ impl RustyRarApp {
                 ui.add_space(4.0);
                 ScrollArea::vertical().max_height(90.0).show(ui, |ui| {
                     for name in &op.sample {
-                        ui.label(RichText::new(name).size(12.0).color(p.sub));
+                        ui.label(RichText::new(rtl::display(name).into_owned()).size(12.0).color(p.sub));
                     }
                 });
                 ui.add_space(4.0);
                 ui.label(
-                    RichText::new(i18n::tr(lang, "Replace them, or keep the existing files?"))
+                    RichText::new(i18n::tr_ui(lang, "Replace them, or keep the existing files?"))
                         .size(13.0)
                         .color(p.sub),
                 );
                 mica::dialog_footer(ui, p, |ui| {
-                    done |= mica::button(ui, p, i18n::tr(lang, "Cancel"), None, Kind::Normal, true, 112.0)
+                    done |= mica::button(ui, p, i18n::tr_ui(lang, "Cancel"), None, Kind::Normal, true, 112.0)
                         .clicked();
                     keep |= mica::button(
                         ui,
                         p,
-                        i18n::tr(lang, "Keep existing"),
+                        i18n::tr_ui(lang, "Keep existing"),
                         None,
                         Kind::Normal,
                         true,
@@ -3318,7 +3345,7 @@ impl RustyRarApp {
                     replace |= mica::button(
                         ui,
                         p,
-                        i18n::tr(lang, "Replace all"),
+                        i18n::tr_ui(lang, "Replace all"),
                         None,
                         Kind::Primary,
                         true,
@@ -3370,7 +3397,7 @@ impl RustyRarApp {
         let paused = self.cancel.is_paused();
         let frac = (pct / 100.0).clamp(0.0, 1.0);
         // WinRAR-style progress window: resizable, with archive/target lines and a stats block.
-        let title = i18n::tr(lang, if paused { "Paused" } else { "Working..." }).to_owned();
+        let title = i18n::tr_ui(lang, if paused { "Paused" } else { "Working..." }).to_owned();
         egui::Window::new(title.clone())
             .id(Id::new("progress_overlay"))
             .anchor(Align2::CENTER_CENTER, Vec2::ZERO)
@@ -3383,19 +3410,19 @@ impl RustyRarApp {
                 ui.add_space(2.0);
                 if !archive_name.is_empty() {
                     ui.horizontal(|ui| {
-                        ui.label(RichText::new(i18n::tr(lang, "Archive:")).size(12.0).color(p.sub));
-                        ui.label(RichText::new(&archive_name).size(12.0).color(p.text));
+                        ui.label(RichText::new(i18n::tr_ui(lang, "Archive:")).size(12.0).color(p.sub));
+                        ui.label(RichText::new(rtl::display(&archive_name).into_owned()).size(12.0).color(p.text));
                     });
                 }
                 if !target_name.is_empty() {
                     ui.horizontal(|ui| {
-                        ui.label(RichText::new(i18n::tr(lang, "Target:")).size(12.0).color(p.sub));
-                        ui.label(RichText::new(&target_name).size(12.0).color(p.text));
+                        ui.label(RichText::new(i18n::tr_ui(lang, "Target:")).size(12.0).color(p.sub));
+                        ui.label(RichText::new(rtl::display(&target_name).into_owned()).size(12.0).color(p.text));
                     });
                 }
                 ui.add_space(6.0);
                 let line = if !cur.is_empty() { cur.as_str() } else { status.as_str() };
-                ui.label(RichText::new(line).size(12.0).color(p.sub).strong());
+                ui.label(RichText::new(rtl::display(line).into_owned()).size(12.0).color(p.sub).strong());
                 let pct_text = format!("{:.0}%", frac * 100.0);
                 ui.horizontal(|ui| {
                     ui.label(RichText::new(&pct_text).size(12.0).color(p.text));
@@ -3427,7 +3454,7 @@ impl RustyRarApp {
                     if mica::button(
                         ui,
                         p,
-                        i18n::tr(lang, if paused { "Resume" } else { "Pause" }),
+                        i18n::tr_ui(lang, if paused { "Resume" } else { "Pause" }),
                         None,
                         Kind::Normal,
                         true,
@@ -3437,10 +3464,10 @@ impl RustyRarApp {
                     {
                         self.cancel.set_paused(!paused);
                     }
-                    if mica::button(ui, p, i18n::tr(lang, "Background"), None, Kind::Normal, true, 100.0).clicked() {
+                    if mica::button(ui, p, i18n::tr_ui(lang, "Background"), None, Kind::Normal, true, 100.0).clicked() {
                         ctx.send_viewport_cmd(egui::ViewportCommand::Minimized(true));
                     }
-                    if mica::button(ui, p, i18n::tr(lang, "Cancel"), None, Kind::Normal, true, 100.0).clicked() {
+                    if mica::button(ui, p, i18n::tr_ui(lang, "Cancel"), None, Kind::Normal, true, 100.0).clicked() {
                         self.cancel.cancel();
                     }
                 });
@@ -3475,11 +3502,11 @@ impl RustyRarApp {
                 egui::TextEdit::singleline(&mut self.filter)
                     .id(filter_id)
                     .frame(false)
-                    .hint_text(RichText::new(i18n::tr(lang, "Filter entries...")).color(p.sub))
+                    .hint_text(RichText::new(i18n::tr_ui(lang, "Filter entries...")).color(p.sub))
                     .desired_width(inner.width()),
             );
         } else {
-            let hint = i18n::tr(lang, "Drop an archive here or click Open...");
+            let hint = i18n::tr_ui(lang, "Drop an archive here or click Open...");
             mica::text_in(ui, inner, hint, FontId::proportional(13.0), p.sub, Align2::LEFT_CENTER);
         }
         mica::caption_buttons(ui, p, lang, mica::MAIN_CAPTION);
@@ -3490,69 +3517,69 @@ impl RustyRarApp {
         let ready = has_listing && !busy;
         let mut action = None;
         egui::menu::bar(ui, |ui| {
-            ui.menu_button(i18n::tr(lang, "File"), |ui| {
-                if ui.button(i18n::tr(lang, "Open...")).clicked() { action = Some(Action::Open); ui.close_menu(); }
-                if ui.button(i18n::tr(lang, "Add to Archive...")).clicked() { action = Some(Action::Add); ui.close_menu(); }
+            ui.menu_button(i18n::tr_ui(lang, "File"), |ui| {
+                if ui.button(i18n::tr_ui(lang, "Open...")).clicked() { action = Some(Action::Open); ui.close_menu(); }
+                if ui.button(i18n::tr_ui(lang, "Add to Archive...")).clicked() { action = Some(Action::Add); ui.close_menu(); }
                 ui.separator();
-                if ui.add_enabled(ready, egui::Button::new(i18n::tr(lang, "Extract To..."))).clicked() {
+                if ui.add_enabled(ready, egui::Button::new(i18n::tr_ui(lang, "Extract To..."))).clicked() {
                     action = Some(Action::ExtractTo); ui.close_menu();
                 }
-                if ui.add_enabled(ready, egui::Button::new(i18n::tr(lang, "Test Archive"))).clicked() {
+                if ui.add_enabled(ready, egui::Button::new(i18n::tr_ui(lang, "Test Archive"))).clicked() {
                     action = Some(Action::Test); ui.close_menu();
                 }
                 ui.separator();
-                if ui.button(i18n::tr(lang, "Exit")).clicked() {
+                if ui.button(i18n::tr_ui(lang, "Exit")).clicked() {
                     ui.ctx().send_viewport_cmd(egui::ViewportCommand::Close);
                     ui.close_menu();
                 }
             });
-            ui.menu_button(i18n::tr(lang, "Commands"), |ui| {
-                if ui.add_enabled(ready, egui::Button::new(i18n::tr(lang, "Extract Here"))).clicked() {
+            ui.menu_button(i18n::tr_ui(lang, "Commands"), |ui| {
+                if ui.add_enabled(ready, egui::Button::new(i18n::tr_ui(lang, "Extract Here"))).clicked() {
                     action = Some(Action::ExtractHere); ui.close_menu();
                 }
-                if ui.add_enabled(ready, egui::Button::new(i18n::tr(lang, "Extract to Folder"))).clicked() {
+                if ui.add_enabled(ready, egui::Button::new(i18n::tr_ui(lang, "Extract to Folder"))).clicked() {
                     action = Some(Action::ExtractFolder); ui.close_menu();
                 }
-                if ui.add_enabled(ready, egui::Button::new(i18n::tr(lang, "Smart Extract"))).clicked() {
+                if ui.add_enabled(ready, egui::Button::new(i18n::tr_ui(lang, "Smart Extract"))).clicked() {
                     action = Some(Action::Smart); ui.close_menu();
                 }
                 ui.separator();
-                if ui.add_enabled(ready, egui::Button::new(i18n::tr(lang, "Clear Current View"))).clicked() {
+                if ui.add_enabled(ready, egui::Button::new(i18n::tr_ui(lang, "Clear Current View"))).clicked() {
                     action = Some(Action::ClearView); ui.close_menu();
                 }
             });
-            ui.menu_button(i18n::tr(lang, "Tools"), |ui| {
-                if ui.add_enabled(has_listing, egui::Button::new(i18n::tr(lang, "Find"))).clicked() {
+            ui.menu_button(i18n::tr_ui(lang, "Tools"), |ui| {
+                if ui.add_enabled(has_listing, egui::Button::new(i18n::tr_ui(lang, "Find"))).clicked() {
                     action = Some(Action::Find); ui.close_menu();
                 }
-                if ui.add_enabled(has_listing, egui::Button::new(i18n::tr(lang, "Info"))).clicked() {
+                if ui.add_enabled(has_listing, egui::Button::new(i18n::tr_ui(lang, "Info"))).clicked() {
                     action = Some(Action::Info); ui.close_menu();
                 }
                 ui.separator();
-                if ui.add_enabled(ready, egui::Button::new(i18n::tr(lang, "Save UTF-8 Copy"))).clicked() {
+                if ui.add_enabled(ready, egui::Button::new(i18n::tr_ui(lang, "Save UTF-8 Copy"))).clicked() {
                     action = Some(Action::SaveUtf8Copy); ui.close_menu();
                 }
             });
-            ui.menu_button(i18n::tr(lang, "Options"), |ui| {
-                ui.menu_button(i18n::tr(lang, "Theme"), |ui| {
+            ui.menu_button(i18n::tr_ui(lang, "Options"), |ui| {
+                ui.menu_button(i18n::tr_ui(lang, "Theme"), |ui| {
                     for (theme, label) in ThemeMode::ALL {
-                        if ui.selectable_label(self.theme == theme, i18n::tr(lang, label)).clicked() {
+                        if ui.selectable_label(self.theme == theme, i18n::tr_ui(lang, label)).clicked() {
                             self.set_theme(theme);
                             ui.close_menu();
                         }
                     }
                 });
                 ui.separator();
-                if ui.button(i18n::tr(lang, "Settings")).clicked() {
+                if ui.button(i18n::tr_ui(lang, "Settings")).clicked() {
                     action = Some(Action::Settings); ui.close_menu();
                 }
                 ui.separator();
-                if ui.button(i18n::tr(lang, "GitHub Repository")).clicked() {
+                if ui.button(i18n::tr_ui(lang, "GitHub Repository")).clicked() {
                     ui.ctx().open_url(egui::OpenUrl::new_tab(GITHUB_URL));
                     ui.close_menu();
                 }
             });
-            ui.menu_button(i18n::tr(lang, "Help"), |ui| {
+            ui.menu_button(i18n::tr_ui(lang, "Help"), |ui| {
                 let about = i18n::trf(lang, "RustyRAR v{} by Sujalx7", &[APP_VERSION]);
                 ui.label(RichText::new(about).small().color(p.sub));
             });
@@ -3590,7 +3617,7 @@ impl RustyRarApp {
             .iter()
             .flat_map(|g| g.iter())
             .map(|(label, ..)| {
-                let text = i18n::tr(lang, label).to_owned();
+                let text = i18n::tr_ui(lang, label).to_owned();
                 let galley = ui.painter().layout_no_wrap(text, FontId::proportional(14.0), p.text);
                 galley.size().x + 24.0 + mica::SUBTLE_PAD * 2.0 + GAP
             })
@@ -3606,11 +3633,11 @@ impl RustyRarApp {
                     ui.painter().vline(r.center().x, r.shrink(8.0).y_range(), Stroke::new(1.0_f32, p.line));
                 }
                 for (label, icon, act, enabled) in *group {
-                    let name = i18n::tr(lang, label);
-                    let text = if labels { name } else { "" };
-                    let mut b = mica::named_button(ui, p, text, Some(*icon), Kind::Subtle, *enabled, 0.0, name);
+                    let name = i18n::tr_ui(lang, label);
+                    let text = if labels { name.as_str() } else { "" };
+                    let mut b = mica::named_button(ui, p, text, Some(*icon), Kind::Subtle, *enabled, 0.0, name.as_str());
                     if *label == "Smart" {
-                        b = b.on_hover_text(i18n::tr(lang, "Smart Extract (BandiZip-style)"));
+                        b = b.on_hover_text(i18n::tr_ui(lang, "Smart Extract (BandiZip-style)"));
                     } else if !labels {
                         b = b.on_hover_text(name);
                     }
@@ -3620,7 +3647,7 @@ impl RustyRarApp {
                 }
             }
             ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
-                let options = i18n::tr(lang, "Options");
+                let options = i18n::tr_ui(lang, "Options");
                 let more = mica::named_button(ui, p, "", Some(Icon::More), Kind::Subtle, true, MORE, options);
                 let id = Id::new("more_options");
                 if more.clicked() {
@@ -3638,22 +3665,22 @@ impl RustyRarApp {
                             ("Extract to Folder", Action::ExtractFolder),
                             ("Clear Current View", Action::ClearView),
                         ] {
-                            let item = egui::SelectableLabel::new(false, i18n::tr(lang, label));
+                            let item = egui::SelectableLabel::new(false, i18n::tr_ui(lang, label));
                             if ui.add_enabled(ready, item).clicked() {
                                 action = Some(act);
                             }
                         }
                         ui.separator();
                         for (theme, label) in ThemeMode::ALL {
-                            if ui.selectable_label(self.theme == theme, i18n::tr(lang, label)).clicked() {
+                            if ui.selectable_label(self.theme == theme, i18n::tr_ui(lang, label)).clicked() {
                                 self.set_theme(theme);
                             }
                         }
                         ui.separator();
-                        if ui.selectable_label(false, i18n::tr(lang, "GitHub Repository")).clicked() {
+                        if ui.selectable_label(false, i18n::tr_ui(lang, "GitHub Repository")).clicked() {
                             ui.ctx().open_url(egui::OpenUrl::new_tab(GITHUB_URL));
                         }
-                        if ui.selectable_label(false, i18n::tr(lang, "Exit")).clicked() {
+                        if ui.selectable_label(false, i18n::tr_ui(lang, "Exit")).clicked() {
                             ui.ctx().send_viewport_cmd(egui::ViewportCommand::Close);
                         }
                         let about = i18n::trf(lang, "RustyRAR v{} by Sujalx7", &[APP_VERSION]);
@@ -3669,7 +3696,7 @@ impl RustyRarApp {
     fn draw_status_bar(&mut self, ui: &mut egui::Ui, p: &Palette, busy: bool) {
         let lang = self.language;
         ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
-            ui.label(RichText::new(i18n::tr(lang, "Made by Sujal🌸")).small().color(p.sub));
+            ui.label(RichText::new(i18n::tr_ui(lang, "Made by Sujal🌸")).small().color(p.sub));
             ui.with_layout(Layout::left_to_right(Align::Center), |ui| {
                 if busy {
                     let (pct, cur_file) = {
@@ -3679,7 +3706,7 @@ impl RustyRarApp {
                     let frac = (pct / 100.0).clamp(0.0, 1.0);
                     progress_bar(ui, p, 220.0, frac, ACCENT);
                     ui.label(RichText::new(format!("{:.0}%", frac * 100.0)).size(13.0));
-                    if ui.small_button(i18n::tr(lang, "Cancel")).clicked() {
+                    if ui.small_button(i18n::tr_ui(lang, "Cancel")).clicked() {
                         self.cancel.cancel();
                     }
                     ui.add(egui::Label::new(RichText::new(cur_file).size(13.0).color(p.sub)).truncate());
@@ -3752,10 +3779,10 @@ impl RustyRarApp {
                 ui.image((tex.id(), Vec2::splat(96.0)));
             }
             ui.add_space(12.0);
-            let title = i18n::tr(lang, "Drop an archive here to open");
+            let title = i18n::tr_ui(lang, "Drop an archive here to open");
             ui.label(RichText::new(title).font(mica::semibold(22.0)).color(p.text));
             let formats = "Supports ZIP, RAR (extract), 7Z, TAR, TAR.GZ, TAR.ZST, GZ, and ZST";
-            ui.label(RichText::new(i18n::tr(lang, formats)).color(p.sub));
+            ui.label(RichText::new(i18n::tr_ui(lang, formats)).color(p.sub));
             ui.add_space(16.0);
             let (row, _) = ui.allocate_exact_size(vec2(BUTTON * 2.0 + 8.0, 38.0), Sense::hover());
             let mut ui = ui.new_child(
@@ -3765,7 +3792,7 @@ impl RustyRarApp {
                 ("Open Archive", Icon::Open, Kind::Primary, Action::Open),
                 ("Create Archive", Icon::Add, Kind::Normal, Action::Add),
             ] {
-                if mica::button(&mut ui, p, i18n::tr(lang, label), Some(icon), kind, !busy, BUTTON).clicked() {
+                if mica::button(&mut ui, p, i18n::tr_ui(lang, label), Some(icon), kind, !busy, BUTTON).clicked() {
                     action = Some(act);
                 }
             }
@@ -3784,9 +3811,9 @@ impl RustyRarApp {
         let open = mica::dialog(ctx, p, lang, self.backdrop, "password_dialog", title, size, |ui| {
             submit |= Self::password_fields(ui, p, lang, prompt);
             mica::dialog_footer(ui, p, |ui| {
-                let no = i18n::tr(lang, "Cancel");
+                let no = i18n::tr_ui(lang, "Cancel");
                 cancel |= mica::button(ui, p, no, None, Kind::Normal, true, 112.0).clicked();
-                let yes = i18n::tr(lang, "OK");
+                let yes = i18n::tr_ui(lang, "OK");
                 submit |= mica::button(ui, p, yes, None, Kind::Primary, true, 112.0).clicked();
             });
         });
@@ -3828,16 +3855,16 @@ impl RustyRarApp {
             self.add_inputs(dropped);
 
             ui.horizontal(|ui| {
-                let files = i18n::tr(lang, "Add Files");
+                let files = i18n::tr_ui(lang, "Add Files");
                 if mica::button(ui, p, files, Some(Icon::File), Kind::Normal, true, 0.0).clicked() {
                     self.add_inputs(dialogs::pick_files_dialog(lang));
                 }
-                let folder = i18n::tr(lang, "Add Folder");
+                let folder = i18n::tr_ui(lang, "Add Folder");
                 if mica::button(ui, p, folder, Some(Icon::Folder), Kind::Normal, true, 0.0).clicked() {
                     self.add_inputs(dialogs::pick_folder_dialog(lang, "Select Folder to Compress"));
                 }
                 let any = !self.create_inputs.is_empty();
-                if mica::button(ui, p, i18n::tr(lang, "Clear"), None, Kind::Subtle, any, 0.0).clicked() {
+                if mica::button(ui, p, i18n::tr_ui(lang, "Clear"), None, Kind::Subtle, any, 0.0).clicked() {
                     self.create_inputs.clear();
                 }
             });
@@ -3845,11 +3872,11 @@ impl RustyRarApp {
             self.draw_inputs(ui, p);
 
             // Inline archive path field with Browse (WinRAR-style).
-            section(ui, i18n::tr(lang, "Archive name:"));
+            section(ui, i18n::tr_ui(lang, "Archive name:"));
             ui.horizontal(|ui| {
                 let width = (ui.available_width() - 90.0).max(120.0);
                 mica::text_field(ui, p, &mut self.create_output, "archive.zip", width, None);
-                if mica::button(ui, p, i18n::tr(lang, "Browse..."), None, Kind::Normal, true, 0.0).clicked() {
+                if mica::button(ui, p, i18n::tr_ui(lang, "Browse..."), None, Kind::Normal, true, 0.0).clicked() {
                     // Use save dialog to pick output path, then put into field.
                     let ext = self.create_format.extension();
                     let stem = self.create_inputs.first().and_then(|p| p.file_stem()).map(|s| s.to_string_lossy().into_owned()).unwrap_or_else(|| "archive".into());
@@ -3869,7 +3896,7 @@ impl RustyRarApp {
                 ArchiveFormat::Zst,
             ]
             .map(|f| (f, f.label()));
-            section(ui, i18n::tr(lang, "Format:"));
+            section(ui, i18n::tr_ui(lang, "Format:"));
             mica::segmented(ui, p, &mut self.create_format, &formats);
             let is_rar = self.create_format == ArchiveFormat::Rar;
             let rar_ready = is_rar && self.rar_ready();
@@ -3877,14 +3904,14 @@ impl RustyRarApp {
                 let used = i18n::trf(lang, "Using external Rar.exe: {}", &[self.rar_exe_path.trim()]);
                 ui.add(egui::Label::new(RichText::new(used).size(13.0).color(p.ok)).truncate());
             } else if is_rar {
-                let missing = i18n::tr(lang, "Creating .rar requires WinRAR's external Rar.exe.");
+                let missing = i18n::tr_ui(lang, "Creating .rar requires WinRAR's external Rar.exe.");
                 ui.add(egui::Label::new(RichText::new(missing).size(13.0).color(p.icon)).wrap());
-                if ui.link(i18n::tr(lang, "Configure in Settings")).clicked() {
+                if ui.link(i18n::tr_ui(lang, "Configure in Settings")).clicked() {
                     self.show_settings = true;
                 }
             }
 
-            section(ui, i18n::tr(lang, "Compression:"));
+            section(ui, i18n::tr_ui(lang, "Compression:"));
             let levels = [
                 (CompressionLevel::Store, "Store"),
                 (CompressionLevel::Fast, "Fast"),
@@ -3894,7 +3921,7 @@ impl RustyRarApp {
             .map(|(level, key)| (level, i18n::tr(lang, key)));
             mica::segmented(ui, p, &mut self.create_level, &levels);
 
-            section(ui, i18n::tr(lang, "Split to volumes:"));
+            section(ui, i18n::tr_ui(lang, "Split to volumes:"));
             ui.horizontal(|ui| {
                 egui::ComboBox::from_id_salt("create_split_preset")
                     .selected_text(self.create_split_preset.label(lang))
@@ -3926,22 +3953,23 @@ impl RustyRarApp {
             }
 
             if self.create_format.supports_encryption() || is_rar {
-                section(ui, i18n::tr(lang, "Password (optional):"));
+                section(ui, i18n::tr_ui(lang, "Password (optional):"));
                 let width = ui.available_width();
-                let secret = Some((&mut self.create_show_password, i18n::tr(lang, "Show password")));
+                let show_password = i18n::tr_ui(lang, "Show password");
+                let secret = Some((&mut self.create_show_password, show_password.as_str()));
                 mica::text_field(ui, p, &mut self.create_password, "", width, secret);
             }
 
             // WinRAR-style options.
-            section(ui, i18n::tr(lang, "Options:"));
-            ui.checkbox(&mut self.create_delete_source, i18n::tr(lang, "Delete source files after archiving"));
-            ui.checkbox(&mut self.create_overwrite, i18n::tr(lang, "Overwrite existing archive"));
+            section(ui, i18n::tr_ui(lang, "Options:"));
+            ui.checkbox(&mut self.create_delete_source, i18n::tr_ui(lang, "Delete source files after archiving"));
+            ui.checkbox(&mut self.create_overwrite, i18n::tr_ui(lang, "Overwrite existing archive"));
 
             let ready = !self.create_inputs.is_empty() && !busy && split_res.is_ok() && (!is_rar || rar_ready) && !self.create_output.trim().is_empty();
             mica::dialog_footer(ui, p, |ui| {
-                let no = i18n::tr(lang, "Cancel");
+                let no = i18n::tr_ui(lang, "Cancel");
                 cancel |= mica::button(ui, p, no, None, Kind::Normal, true, 112.0).clicked();
-                create |= mica::button(ui, p, i18n::tr(lang, "OK"), None, Kind::Primary, ready, 140.0).clicked();
+                create |= mica::button(ui, p, i18n::tr_ui(lang, "OK"), None, Kind::Primary, ready, 140.0).clicked();
             });
         });
         if !open || cancel {
@@ -3960,10 +3988,10 @@ impl RustyRarApp {
         ui.painter().rect(card, Rounding::same(8.0), p.card, Stroke::new(1.0_f32, p.line));
         if self.create_inputs.is_empty() {
             let title = Rect::from_center_size(card.center() - vec2(0.0, 11.0), vec2(card.width() - 24.0, 22.0));
-            let text = i18n::tr(lang, "Drop files or folders here");
+            let text = i18n::tr_ui(lang, "Drop files or folders here");
             mica::text_in(ui, title, text, mica::semibold(15.0), p.text, Align2::CENTER_CENTER);
             let sub = title.translate(vec2(0.0, 23.0));
-            let text = i18n::tr(lang, "No files or folders selected.");
+            let text = i18n::tr_ui(lang, "No files or folders selected.");
             mica::text_in(ui, sub, text, FontId::proportional(13.0), p.sub, Align2::CENTER_CENTER);
             return;
         }
@@ -3991,7 +4019,7 @@ impl RustyRarApp {
                         let folder = folder.to_string_lossy();
                         mica::text_in(ui, text, &folder, FontId::proportional(12.0), p.sub, Align2::LEFT_CENTER);
                     }
-                    let label = i18n::tr(lang, "Remove");
+                    let label = i18n::tr_ui(lang, "Remove");
                     let resp = ui.interact(close, ui.id().with(("remove", i)), Sense::click());
                     resp.widget_info(|| {
                         egui::WidgetInfo::labeled(egui::WidgetType::Button, true, format!("{label}: {name}"))
@@ -4071,24 +4099,24 @@ impl RustyRarApp {
             let name = archive.file_name().unwrap_or_default().to_string_lossy();
             ui.label(RichText::new(i18n::trf(lang, "Extract from: {}", &[&name])).size(13.0).color(p.sub));
             ui.add_space(6.0);
-            section(ui, i18n::tr(lang, "Extract to:"));
+            section(ui, i18n::tr_ui(lang, "Extract to:"));
             ui.horizontal(|ui| {
                 let width = (ui.available_width() - 90.0).max(120.0);
                 mica::text_field(ui, p, &mut self.extract_dest, "", width, None);
-                if mica::button(ui, p, i18n::tr(lang, "Browse..."), None, Kind::Normal, true, 0.0).clicked() {
+                if mica::button(ui, p, i18n::tr_ui(lang, "Browse..."), None, Kind::Normal, true, 0.0).clicked() {
                     if let Some(dir) = dialogs::pick_folder_dialog(lang, "Select Extract Folder") {
                         self.extract_dest = dir.display().to_string();
                     }
                 }
             });
             ui.add_space(6.0);
-            section(ui, i18n::tr(lang, "Options:"));
-            ui.checkbox(&mut self.extract_overwrite, i18n::tr(lang, "Overwrite existing files"));
-            ui.checkbox(&mut self.extract_new_folder, i18n::tr(lang, "Extract to new folder"));
+            section(ui, i18n::tr_ui(lang, "Options:"));
+            ui.checkbox(&mut self.extract_overwrite, i18n::tr_ui(lang, "Overwrite existing files"));
+            ui.checkbox(&mut self.extract_new_folder, i18n::tr_ui(lang, "Extract to new folder"));
             let ready = !busy && !self.extract_dest.trim().is_empty();
             mica::dialog_footer(ui, p, |ui| {
-                cancel |= mica::button(ui, p, i18n::tr(lang, "Cancel"), None, Kind::Normal, true, 112.0).clicked();
-                ok |= mica::button(ui, p, i18n::tr(lang, "OK"), None, Kind::Primary, ready, 140.0).clicked();
+                cancel |= mica::button(ui, p, i18n::tr_ui(lang, "Cancel"), None, Kind::Normal, true, 112.0).clicked();
+                ok |= mica::button(ui, p, i18n::tr_ui(lang, "OK"), None, Kind::Primary, ready, 140.0).clicked();
             });
         });
         if !open || cancel {
@@ -4120,7 +4148,7 @@ impl RustyRarApp {
         let open = mica::dialog(ctx, p, lang, owner, "settings_dialog", title, size, |ui| {
             ui.spacing_mut().item_spacing.y = 8.0;
             settings_card(ui, p, |ui| {
-                settings_row(ui, p, i18n::tr(lang, "Color theme:"), 300.0, |ui| {
+                settings_row(ui, p, i18n::tr_ui(lang, "Color theme:"), 300.0, |ui| {
                     let mut theme = self.theme;
                     let options = [
                         (ThemeMode::System, i18n::tr(lang, "System")),
@@ -4132,7 +4160,7 @@ impl RustyRarApp {
                         self.set_theme(theme);
                     }
                 });
-                settings_row(ui, p, i18n::tr(lang, "Language:"), 300.0, |ui| {
+                settings_row(ui, p, i18n::tr_ui(lang, "Language:"), 300.0, |ui| {
                     let mut chosen = lang;
                     egui::ComboBox::from_id_salt("language_select")
                         .width(180.0)
@@ -4151,7 +4179,7 @@ impl RustyRarApp {
             });
             settings_card(ui, p, |ui| {
                 let lang = self.language;
-                settings_row(ui, p, i18n::tr(lang, "Close when done:"), 300.0, |ui| {
+                settings_row(ui, p, i18n::tr_ui(lang, "Close when done:"), 300.0, |ui| {
                     let mut enabled = self.quick_close_delay_secs > 0;
                     if ui.checkbox(&mut enabled, "").changed() {
                         if enabled {
@@ -4184,10 +4212,10 @@ impl RustyRarApp {
             #[cfg(windows)]
             {
                 settings_card(ui, p, |ui| {
-                    let label = i18n::tr(lang, "Windows Explorer right-click menu (HKCU, no admin)");
-                    settings_row(ui, p, label, 60.0, |ui| {
+                    let label = i18n::tr_ui(lang, "Windows Explorer right-click menu (HKCU, no admin)");
+                    settings_row(ui, p, label.as_str(), 60.0, |ui| {
                         let mut enabled = self.ctx_menu_enabled;
-                        if mica::toggle(ui, p, &mut enabled, label) {
+                        if mica::toggle(ui, p, &mut enabled, label.as_str()) {
                             let rar = self.rar_exe_path.trim();
                             let rar = (!rar.is_empty()).then_some(rar);
                             match context_menu::set_enabled(enabled, lang, rar) {
@@ -4206,9 +4234,9 @@ impl RustyRarApp {
                 ui.label(RichText::new(err).size(13.0).color(p.error));
             }
             mica::dialog_footer(ui, p, |ui| {
-                done |= mica::button(ui, p, i18n::tr(lang, "OK"), None, Kind::Primary, true, 112.0).clicked();
+                done |= mica::button(ui, p, i18n::tr_ui(lang, "OK"), None, Kind::Primary, true, 112.0).clicked();
                 ui.with_layout(Layout::left_to_right(Align::Center), |ui| {
-                    let about = i18n::tr(lang, "About RustyRAR by Sujalx7 —");
+                    let about = i18n::tr_ui(lang, "About RustyRAR by Sujalx7 —");
                     ui.label(RichText::new(about).size(13.0).color(p.sub));
                     ui.hyperlink_to(RichText::new("github.com/Sujalx77/Rustyrar").size(13.0), GITHUB_URL);
                 });
@@ -4223,10 +4251,10 @@ impl RustyRarApp {
     /// Path of the external Rar.exe that creates .rar archives.
     fn draw_rar_settings(&mut self, ui: &mut egui::Ui, p: &Palette) {
         let lang = self.language;
-        let title = i18n::tr(lang, "External RAR Encoder (optional, Total Commander style)");
+        let title = i18n::tr_ui(lang, "External RAR Encoder (optional, Total Commander style)");
         ui.label(RichText::new(title).size(14.0));
         let about = "Point to WinRAR's Rar.exe to enable creating .rar archives without bundling proprietary code.";
-        ui.label(RichText::new(i18n::tr(lang, about)).size(12.5).color(p.sub));
+        ui.label(RichText::new(i18n::tr_ui(lang, about)).size(12.5).color(p.sub));
         ui.horizontal(|ui| {
             // The buttons go first, from the right, and the field takes what is left.
             ui.allocate_ui_with_layout(
@@ -4234,13 +4262,13 @@ impl RustyRarApp {
                 Layout::right_to_left(Align::Center),
                 |ui| {
                     let mut found = None;
-                    if mica::button(ui, p, i18n::tr(lang, "Auto-detect"), None, Kind::Normal, true, 0.0).clicked() {
+                    if mica::button(ui, p, i18n::tr_ui(lang, "Auto-detect"), None, Kind::Normal, true, 0.0).clicked() {
                         found = Self::detect_rar_exe();
                         self.settings_error = found.is_none().then(|| {
-                            i18n::tr(lang, "Rar.exe not found in default WinRAR paths or PATH.").to_owned()
+                            i18n::tr_ui(lang, "Rar.exe not found in default WinRAR paths or PATH.").to_owned()
                         });
                     }
-                    if mica::button(ui, p, i18n::tr(lang, "Browse..."), None, Kind::Normal, true, 0.0).clicked() {
+                    if mica::button(ui, p, i18n::tr_ui(lang, "Browse..."), None, Kind::Normal, true, 0.0).clicked() {
                         found = dialogs::pick_rar_exe_dialog(lang);
                     }
                     if let Some(path) = found {
@@ -4261,7 +4289,7 @@ impl RustyRarApp {
         } else {
             ("Status: Not configured (extracting .rar still works built-in).", p.sub)
         };
-        ui.label(RichText::new(i18n::tr(lang, state)).size(12.5).color(color));
+        ui.label(RichText::new(i18n::tr_ui(lang, state)).size(12.5).color(color));
     }
 
     #[cfg(windows)]
@@ -4269,24 +4297,24 @@ impl RustyRarApp {
         let lang = self.language;
         let title = format!(
             "{}  •  {}",
-            i18n::tr(lang, "Updates"),
+            i18n::tr_ui(lang, "Updates"),
             i18n::trf(lang, "Current: v{}", &[APP_VERSION])
         );
         settings_row(ui, p, &title, 180.0, |ui| {
             let ready = !self.update_checking;
-            if mica::button(ui, p, i18n::tr(lang, "Check now"), None, Kind::Normal, ready, 0.0).clicked() {
+            if mica::button(ui, p, i18n::tr_ui(lang, "Check now"), None, Kind::Normal, ready, 0.0).clicked() {
                 self.trigger_update_check(ui.ctx().clone());
             }
         });
         let (text, color) = if self.update_checking {
-            (i18n::tr(lang, "Checking GitHub Releases...").to_owned(), p.sub)
+            (i18n::tr_ui(lang, "Checking GitHub Releases...").to_owned(), p.sub)
         } else if let Some(err) = &self.update_error {
             (err.clone(), p.error)
         } else if let Some(info) = &self.update_info {
             if info.update_available {
                 (i18n::trf(lang, "New version v{} available!", &[&info.latest_version]), p.icon)
             } else {
-                (i18n::tr(lang, "You are on the latest version.").to_owned(), p.ok)
+                (i18n::tr_ui(lang, "You are on the latest version.").to_owned(), p.ok)
             }
         } else {
             return;
@@ -4298,7 +4326,7 @@ impl RustyRarApp {
                 .as_ref()
                 .map(|i| i.release_url.clone())
                 .unwrap_or_else(|| "https://github.com/Sujalx77/Rustyrar/releases".to_owned());
-            let open = i18n::tr(lang, "Open release page");
+            let open = i18n::tr_ui(lang, "Open release page");
             if mica::button(ui, p, open, None, Kind::Normal, true, 0.0).clicked() {
                 updater::open_url(&url);
             }
@@ -4308,7 +4336,7 @@ impl RustyRarApp {
             return;
         };
         if let (Some(url), Some(name)) = (info.installer_url, info.installer_name) {
-            let install = i18n::tr(lang, "Download & Install Update");
+            let install = i18n::tr_ui(lang, "Download & Install Update");
             if mica::button(ui, p, install, None, Kind::Primary, true, 0.0).clicked() {
                 match updater::download_and_launch_installer(&url, &name, info.checksums_url.as_deref()) {
                     Ok(_) => ui.ctx().send_viewport_cmd_to(egui::ViewportId::ROOT, egui::ViewportCommand::Close),
@@ -4318,7 +4346,7 @@ impl RustyRarApp {
         }
         // Manual download that does not use the in-app downloader.
         let release_url = info.release_url.clone();
-        let manual = i18n::tr(lang, "Download from GitHub");
+        let manual = i18n::tr_ui(lang, "Download from GitHub");
         if mica::button(ui, p, manual, None, Kind::Normal, true, 0.0).clicked() {
             updater::open_url(&release_url);
         }
@@ -4369,7 +4397,7 @@ impl QuickStats {
         {
             let w = row.width() * share;
             let top = Rect::from_min_size(pos2(x, row.top()), vec2(w - 8.0, 17.0));
-            let label = i18n::tr(lang, label);
+            let label = i18n::tr_ui(lang, label);
             mica::text_in(ui, top, label, FontId::proportional(12.0), p.sub, Align2::LEFT_CENTER);
             let bottom = Rect::from_min_size(pos2(x, row.top() + 18.0), vec2(w - 4.0, 20.0));
             mica::text_in(ui, bottom, &value, mica::semibold(value_size), p.text, Align2::LEFT_CENTER);
@@ -4394,9 +4422,9 @@ fn progress_bar(ui: &mut egui::Ui, p: &Palette, width: f32, frac: f32, color: Co
 }
 
 /// Title of a section inside a dialog.
-fn section(ui: &mut egui::Ui, title: &str) {
+fn section(ui: &mut egui::Ui, title: impl AsRef<str>) {
     ui.add_space(6.0);
-    ui.label(RichText::new(heading_text(title)).font(mica::semibold(13.0)));
+    ui.label(RichText::new(heading_text(title.as_ref())).font(mica::semibold(13.0)));
 }
 
 /// The dialogs put these labels above or beside the control, where the colon is not needed.
@@ -4421,14 +4449,14 @@ fn settings_card(ui: &mut egui::Ui, p: &Palette, content: impl FnOnce(&mut egui:
 fn settings_row(
     ui: &mut egui::Ui,
     p: &Palette,
-    title: &str,
+    title: impl AsRef<str>,
     control_width: f32,
     control: impl FnOnce(&mut egui::Ui),
 ) {
     let (row, _) = ui.allocate_exact_size(vec2(ui.available_width(), 36.0), Sense::hover());
     let split = row.right() - control_width;
     let left = Rect::from_min_max(row.min, pos2(split - 12.0, row.bottom()));
-    let title = heading_text(title);
+    let title = heading_text(title.as_ref());
     mica::text_in(ui, left, title, FontId::proportional(14.0), p.text, Align2::LEFT_CENTER);
     let right = Rect::from_min_max(pos2(split, row.top()), row.max);
     control(&mut ui.new_child(

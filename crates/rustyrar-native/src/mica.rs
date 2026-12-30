@@ -575,13 +575,16 @@ pub const SUBTLE_PAD: f32 = 11.0;
 pub fn named_button(
     ui: &mut Ui,
     p: &Palette,
-    label: &str,
+    label: impl AsRef<str>,
     glyph: Option<Icon>,
     kind: Kind,
     enabled: bool,
     width: f32,
-    name: &str,
+    name: impl AsRef<str>,
 ) -> Response {
+    let name = name.as_ref();
+    let label = crate::rtl::display(label.as_ref());
+    let label = label.as_ref();
     let font = if kind == Kind::Primary {
         semibold(14.0)
     } else {
@@ -635,13 +638,14 @@ pub fn named_button(
 pub fn button(
     ui: &mut Ui,
     p: &Palette,
-    label: &str,
+    label: impl AsRef<str>,
     glyph: Option<Icon>,
     kind: Kind,
     enabled: bool,
     width: f32,
 ) -> Response {
-    named_button(ui, p, label, glyph, kind, enabled, width, label)
+    let text = crate::rtl::display(label.as_ref()).into_owned();
+    named_button(ui, p, text.as_str(), glyph, kind, enabled, width, label.as_ref())
 }
 
 /// Area that moves the window. Call it before the controls that go on top of it.
@@ -785,9 +789,17 @@ fn text_top(ui: &Ui, font: &FontId, center: f32) -> f32 {
 }
 
 /// Single line of text, cut with an ellipsis if it does not fit. Returns the width used.
-pub fn text_in(ui: &Ui, rect: Rect, text: &str, font: FontId, color: Color32, align: Align2) -> f32 {
+pub fn text_in(
+    ui: &Ui,
+    rect: Rect,
+    text: impl AsRef<str>,
+    font: FontId,
+    color: Color32,
+    align: Align2,
+) -> f32 {
+    let text = crate::rtl::display(text.as_ref());
     let line_font = font.clone();
-    let mut job = egui::text::LayoutJob::simple_singleline(text.to_owned(), font, color);
+    let mut job = egui::text::LayoutJob::simple_singleline(text.into_owned(), font, color);
     job.wrap = egui::text::TextWrapping::truncate_at_width(rect.width());
     let galley = ui.painter().layout_job(job);
     let mut pos = align.align_size_within_rect(galley.size(), rect).min;
@@ -970,7 +982,7 @@ pub fn segmented<T: Copy + PartialEq>(
         } else {
             (FontId::proportional(13.0), p.text)
         };
-        text_in(ui, cell, label, font, color, Align2::CENTER_CENTER);
+        text_in(ui, cell, *label, font, color, Align2::CENTER_CENTER);
     }
 }
 
