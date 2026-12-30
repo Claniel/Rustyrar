@@ -1359,7 +1359,8 @@ fn names_that_become_equal_are_not_extracted_over_each_other() {
             name_encoding,
         };
         let res = extract_archive(&opts, 1, &ProgressTracker::noop("extract"), &CancelToken::new());
-        (res, fs::read_dir(out).unwrap().count())
+        // After an error, a folder that was made is gone too.
+        (res, fs::read_dir(out).map_or(0, |files| files.count()))
     };
     for overwrite in [false, true] {
         let (res, files) = extract(NameEncoding::Big5Uao, overwrite);

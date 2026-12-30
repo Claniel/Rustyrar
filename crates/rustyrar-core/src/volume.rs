@@ -1097,6 +1097,17 @@ impl ArchiveSink {
         }
     }
 
+    /// The temporary file with everything that was written. Not for a split archive.
+    pub(crate) fn temp(&mut self) -> io::Result<&NamedTempFile> {
+        match self {
+            Self::Single { writer, .. } => {
+                writer.flush()?;
+                Ok(writer.get_ref())
+            }
+            Self::Split { .. } => Err(io::ErrorKind::Unsupported.into()),
+        }
+    }
+
     /// Flush buffers, commit volume files, and return `(primary_output_path, volume_count)`.
     ///
     /// This replaces an older archive, so it is the last chance to pause or cancel. What is left of
@@ -1206,7 +1217,6 @@ impl Reserved {
 pub(crate) struct NotPlaced {
     pub(crate) error: RustyRarError,
     /// It may still be there.
-    #[allow(dead_code)]
     pub(crate) reserved: Option<Reserved>,
 }
 

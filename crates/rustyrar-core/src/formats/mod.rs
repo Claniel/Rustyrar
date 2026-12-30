@@ -1,3 +1,4 @@
+mod add;
 pub mod rar_fmt;
 pub mod sevenz_fmt;
 mod tar_entries;

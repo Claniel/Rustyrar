@@ -52,7 +52,7 @@ fn list(
     let format = detect_format_with(archive_path, cancel)?;
     let volumes = resolve_volume_set(archive_path)?;
     let result = match format {
-        ArchiveFormat::Zip => zip_fmt::list_zip(archive_path, password, encoding),
+        ArchiveFormat::Zip => zip_fmt::list_zip(archive_path, password, encoding, cancel),
         ArchiveFormat::SevenZ => sevenz_fmt::list_7z(archive_path, password),
         ArchiveFormat::Rar => rar_fmt::list_rar(archive_path, password),
         ArchiveFormat::Tar | ArchiveFormat::TarGz | ArchiveFormat::TarZst | ArchiveFormat::Gz => {
@@ -143,7 +143,7 @@ pub fn extract_archive(
     let format = detect_format(&opts.archive_path)?;
     if matches!(
         format,
-        ArchiveFormat::Tar | ArchiveFormat::TarGz | ArchiveFormat::TarZst | ArchiveFormat::Gz | ArchiveFormat::Zst
+        ArchiveFormat::Tar | ArchiveFormat::TarGz | ArchiveFormat::TarZst | ArchiveFormat::Gz | ArchiveFormat::Zst | ArchiveFormat::Zip
     ) {
         return extract_archive_with(opts, threads, tracker, cancel, None);
     }
@@ -154,18 +154,6 @@ pub fn extract_archive(
         .unwrap_or_default();
 
     let result = match format {
-        ArchiveFormat::Zip => zip_fmt::extract_zip(
-            &opts.archive_path,
-            &dest_dir,
-            pw,
-            &opts.selected_entries,
-            opts.overwrite,
-            opts.name_encoding,
-            &mark,
-            threads,
-            tracker,
-            cancel,
-        ),
         ArchiveFormat::SevenZ => sevenz_fmt::extract_7z(
             &opts.archive_path,
             &dest_dir,
@@ -246,6 +234,7 @@ fn extract_into<'a>(
     let pw = password.filter(|s| !s.is_empty());
     ex.add_volumes(&volumes.volumes);
     let result = match format {
+        ArchiveFormat::Zip => zip_fmt::extract_zip(path, pw, encoding, selected, threads, &ex),
         ArchiveFormat::Tar | ArchiveFormat::TarGz | ArchiveFormat::TarZst | ArchiveFormat::Gz => {
             tar_fmt::extract_tar(path, format, selected, &ex)
         }
