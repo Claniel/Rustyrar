@@ -1,6 +1,8 @@
 pub mod rar_fmt;
 pub mod sevenz_fmt;
+mod tar_entries;
 pub mod tar_fmt;
+mod tar_sparse;
 pub mod zip_fmt;
 mod zip_names;
 pub mod zip_utf8;

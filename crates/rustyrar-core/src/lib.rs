@@ -20,9 +20,10 @@ pub use model::{
     OperationSummary, PreviewContent, SkippedEntry, TestSummary,
 };
 pub use ops::{
-    add_entries_to_archive, create_archive, extract_archive, list_archive, list_archive_with,
-    preview_entry, preview_entry_with, resolve_extract_destination, save_with_utf8_names,
-    test_archive, zip_bomb_ratio,
+    add_entries_to_archive, create_archive, extract_archive, extract_archive_checked,
+    extract_archive_with, list_archive, list_archive_cancellable,
+    list_archive_with, preview_entry, preview_entry_with, resolve_extract_destination,
+    save_with_utf8_names, test_archive, zip_bomb_ratio,
 };
 pub use progress::{CancelToken, MIN_EVENT_GAP, ProgressEvent, ProgressPhase, ProgressTracker};
 pub use security::{has_hidden_direction, normalize_archive_entry_path, sanitize_extract_path, visible_name};

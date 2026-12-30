@@ -1,7 +1,7 @@
 use rustyrar_core::extract_out::{ConflictHandler, EntryMeta, Extractor};
 use rustyrar_core::{
-    ArchiveFormat, CancelToken, ConflictChoice, OperationSummary,
-    ProgressTracker, RustyRarError,
+    ArchiveFormat, CancelToken, ConflictChoice, ExtractOptions, ExtractTarget, OperationSummary,
+    ProgressTracker, RustyRarError, extract_archive_with,
 };
 use std::fs;
 use std::io::Write;
@@ -534,6 +534,32 @@ fn writing_waits_while_paused() {
 }
 
 // ---- The entry point ----
+
+#[test]
+fn extract_archive_with_asks_before_it_replaces() {
+    let fx = Fixture::new();
+    let archive = fx.parent.join("t.tar");
+    let mut tar = tar::Builder::new(fs::File::create(&archive).unwrap());
+    let mut header = tar::Header::new_gnu();
+    header.set_size(3);
+    tar.append_data(&mut header, "a.txt", &b"new"[..]).unwrap();
+    tar.finish().unwrap();
+    fs::write(fx.dest.join("a.txt"), "old").unwrap();
+
+    let opts = ExtractOptions {
+        archive_path: archive,
+        target: ExtractTarget::Custom(fx.dest.clone()),
+        password: None,
+        selected_entries: Vec::new(),
+        overwrite: true,
+        name_encoding: Default::default(),
+    };
+    let summary = extract_archive_with(&opts, 1, &fx.tracker, &fx.cancel, Some(&skip)).unwrap();
+    assert_eq!(skipped(&summary), ["a.txt"]);
+    assert_eq!(fx.read("a.txt"), "old");
+    extract_archive_with(&opts, 1, &fx.tracker, &fx.cancel, None).unwrap();
+    assert_eq!(fx.read("a.txt"), "new");
+}
 
 // ---- Permissions, dates and links ----
 
