@@ -724,6 +724,8 @@ struct RustyRarApp {
     drag_start: Option<egui::Pos2>,
     drag_base: std::collections::BTreeSet<String>,
     last_error: Option<String>,
+    /// Notes of a creation, to show when the new archive is open.
+    creation_notes: Option<String>,
     toast: Option<String>,
 
     // Preview state
@@ -840,6 +842,7 @@ impl RustyRarApp {
             drag_start: None,
             drag_base: Default::default(),
             last_error: None,
+            creation_notes: None,
             toast: None,
             preview_path: None,
             preview_loading: false,
@@ -1023,6 +1026,7 @@ impl RustyRarApp {
         // A password typed for one archive must not be reused for the next one.
         self.archive_password.clear();
         self.password_prompt = None;
+        self.creation_notes = None;
         self.read_archive(path, then_extract, NameEncoding::Auto);
     }
 
@@ -1121,7 +1125,7 @@ impl RustyRarApp {
         self.filter.clear();
         self.selected.clear();
         self.select_anchor = None;
-        self.last_error = None;
+        self.last_error = self.creation_notes.take();
     }
 
     /// Shows the error, or asks for the password if that is what went wrong.
@@ -2190,9 +2194,7 @@ impl RustyRarApp {
                     ));
                     self.close_create();
                     self.open_archive(sum.output_path);
-                    if let Some(notes) = skipped_warning(&sum.skipped) {
-                        self.last_error = Some(notes);
-                    }
+                    self.creation_notes = skipped_warning(&sum.skipped);
                 }
                 OpResult::Create(Err(e)) => self.last_error = Some(e),
                 OpResult::Test(Ok(sum)) => {

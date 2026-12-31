@@ -225,9 +225,14 @@ fn volume_named_like(input: &Path, output: &Path, format: ArchiveFormat) -> Vec<
         PathBuf::from(path)
     };
     if format != ArchiveFormat::Rar {
+        // "a.zip.001"
         let Some(at) = name.rfind('.') else {
             return Vec::new();
         };
+        let number = &name[at + 1..];
+        if number.is_empty() || !number.bytes().all(|b| b.is_ascii_digit()) {
+            return Vec::new();
+        }
         return vec![with_end(&strip_split_output_suffix(output), &name[at..])];
     }
     // "a.part1.rar", also if the output is named like that already or has no ending.
@@ -343,6 +348,7 @@ mod tests {
             "three/a.txt",
             "three.zip.001",
             "three.zip.007",
+            "three.zip.bak",
             "four.part2.rar",
         ]);
         for (inputs, output, split) in [
@@ -368,6 +374,7 @@ mod tests {
             (&["three"], "three.zip", true),
             (&["three", "three.zip.001"], "three.zip", false),
             (&["three", "three.zip.001"], "other.zip", true),
+            (&["three.zip.bak"], "three.zip", true),
             (&["one/a.txt"], "one/a.zip", false),
         ] {
             let error = fx.record(inputs, output, split).err();

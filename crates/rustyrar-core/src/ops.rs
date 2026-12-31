@@ -311,7 +311,7 @@ pub fn add_entries_to_archive(
         &extract_opts,
         0,
         &ProgressTracker::noop("add-stage"),
-        &CancelToken::new(),
+        cancel,
     )
     .map_err(|e| without_folder(e, staging.path()))?;
     // Several threads unpack a ZIP, and of two files with the same name only one can arrive.
@@ -398,7 +398,7 @@ fn count_files(folder: &Path) -> Result<usize, RustyRarError> {
 
 /// Names files as they are in the archive, and not in the temporary folder that they were unpacked to.
 fn without_folder(error: RustyRarError, folder: &Path) -> RustyRarError {
-    let folder = format!("{}/", folder.display());
+    let folder = format!("{}{}", folder.display(), std::path::MAIN_SEPARATOR);
     let shorten = |text: String| text.replace(&folder, "");
     match error {
         RustyRarError::InvalidInput(text) => RustyRarError::InvalidInput(shorten(text)),

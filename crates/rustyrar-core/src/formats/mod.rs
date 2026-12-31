@@ -250,7 +250,14 @@ impl Collector {
         }
         if let Some((first, is_dir)) = self.names.get(&archive_path) {
             // Two folders become one, with the details of the first.
-            if (*is_dir && meta.is_dir()) || same_path(first, path) {
+            if same_path(first, path) {
+                return Ok(());
+            }
+            if *is_dir && meta.is_dir() {
+                if altered {
+                    let original = relative.to_string_lossy();
+                    report(&mut self.skipped, &original, format!("stored as \"{archive_path}\""));
+                }
                 return Ok(());
             }
             return Err(RustyRarError::InvalidInput(format!(

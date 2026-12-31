@@ -42,13 +42,17 @@ fn skipped_entries_are_printed() {
 
 /// A creation that takes a while, once it has made its temporary file.
 fn slow_creation(dir: &Path) -> std::process::Child {
+    start_creation(dir, 400, Command::new(env!("CARGO_BIN_EXE_rustyrar")))
+}
+
+fn start_creation(dir: &Path, megabytes: u64, mut program: Command) -> std::process::Child {
     use std::process::Stdio;
     // Without content on the disk.
     fs::File::create(dir.join("zeros"))
         .unwrap()
-        .set_len(400 << 20)
+        .set_len(megabytes << 20)
         .unwrap();
-    let mut child = Command::new(env!("CARGO_BIN_EXE_rustyrar"))
+    let mut child = program
         .args(["create", "t.tar.gz", "zeros", "--level", "maximum"])
         .current_dir(dir)
         .stdout(Stdio::null())
@@ -108,13 +112,11 @@ fn a_second_signal_ends_at_once() {
 #[test]
 fn a_signal_that_is_ignored_stays_so() {
     let tmp = TempDir::new().unwrap();
-    let dir = tmp.path();
-    fs::write(dir.join("a"), "a").unwrap();
-    let script = "trap '' INT; \"$0\" create t.zip a & wait $!";
-    let status = Command::new("/bin/sh")
-        .args(["-c", script, env!("CARGO_BIN_EXE_rustyrar")])
-        .current_dir(dir)
-        .status()
-        .unwrap();
-    assert!(status.success() && dir.join("t.zip").is_file());
+    let mut shell = Command::new("/bin/sh");
+    let script = "trap '' INT; exec \"$0\" \"$@\"";
+    shell.args(["-c", script, env!("CARGO_BIN_EXE_rustyrar")]);
+    let mut child = start_creation(tmp.path(), 40, shell);
+    signal(&child, "-INT");
+    let status = child.wait().unwrap();
+    assert!(status.success() && tmp.path().join("t.tar.gz").is_file(), "{status}");
 }

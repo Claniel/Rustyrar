@@ -527,6 +527,24 @@ fn folders_with_one_name_are_joined() {
     }
 }
 
+/// Also if the new name of a folder is that of another one.
+#[cfg(unix)]
+#[test]
+fn a_folder_that_is_joined_under_a_new_name_is_reported() {
+    let fx = Fixture::new();
+    for (dir, file) in [("p/a_b", "1.txt"), ("q/a\\b", "2.txt")] {
+        fs::create_dir_all(fx.path(dir)).unwrap();
+        fx.write(&format!("{dir}/{file}"), b"data");
+    }
+    let output = fx.path("t.zip");
+    let inputs = [fx.path("p/a_b"), fx.path("q/a\\b")];
+    let opts = create_opts(&output, ArchiveFormat::Zip, &inputs, None);
+    let tracker = ProgressTracker::noop("create");
+    let summary = create_archive(&opts, &tracker, &CancelToken::new()).unwrap();
+    assert_eq!(reports(&summary), [("a\\b", "stored as \"a_b\"")]);
+    assert_eq!(listed(&output), ["a_b", "a_b/1.txt", "a_b/2.txt"]);
+}
+
 #[test]
 fn a_backslash_in_a_name_is_replaced_and_reported() {
     for format in CREATE_FORMATS {
