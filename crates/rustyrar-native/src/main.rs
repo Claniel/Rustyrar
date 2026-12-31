@@ -4960,7 +4960,9 @@ fn skipped_warning(skipped: &[SkippedEntry]) -> Option<String> {
         0 => String::new(),
         more => format!(" (+{more})"),
     };
-    Some(format!("{}: {}{more}", rustyrar_core::visible_name(&first.path), first.reason))
+    let (name, reason) = (&first.path, &first.reason);
+    let visible = rustyrar_core::visible_name;
+    Some(format!("{}: {}{more}", visible(name), visible(reason)))
 }
 
 /// Files that were extracted before an error or a cancel can remain, so both texts are needed.

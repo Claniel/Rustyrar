@@ -1721,7 +1721,11 @@ fn report_details(state: &mut State, name: &str, error: &io::Error) {
 
 #[cfg(unix)]
 fn set_dir_details(path: &Path, meta: EntryMeta) -> io::Result<()> {
-    set_details(&File::open(path)?, meta)
+    use std::os::unix::fs::OpenOptionsExt;
+    // Not through a link that has taken the place of the folder.
+    let flags = libc::O_NOFOLLOW | libc::O_DIRECTORY;
+    let dir = File::options().read(true).custom_flags(flags).open(path)?;
+    set_details(&dir, meta)
 }
 
 #[cfg(not(unix))]

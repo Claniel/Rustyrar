@@ -240,3 +240,22 @@ fn an_archive_that_would_lose_something_is_not_added_to() {
         }
     }
 }
+
+/// Of two files with the same name, only the last one would be unpacked.
+#[test]
+fn an_archive_with_a_name_twice_is_not_added_to() {
+    let fx = Fixture::new();
+    let archive = fx.path("twice.7z");
+    let mut sevenz = sevenz_rust2::ArchiveWriter::create(&archive).unwrap();
+    for text in ["first", "second"] {
+        let entry = sevenz_rust2::ArchiveEntry::new_file("d/a.txt");
+        sevenz.push_archive_entry(entry, Some(text.as_bytes())).unwrap();
+    }
+    sevenz.finish().unwrap();
+    fx.write("more.txt", "more");
+
+    let before = fs::read(&archive).unwrap();
+    let error = fx.add(&archive, "more.txt").unwrap_err().to_string();
+    assert!(error.contains("'d/a.txt'"), "{error}");
+    assert_eq!(fs::read(&archive).unwrap(), before);
+}

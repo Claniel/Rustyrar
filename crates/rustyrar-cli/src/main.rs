@@ -451,7 +451,7 @@ fn run(cli: Cli, cancel: &CancelToken) -> Result<(), Box<dyn std::error::Error>>
 /// What was skipped or altered, or is unusual, is no failure, but the user has to know.
 fn print_skipped(skipped: &[SkippedEntry]) {
     for entry in skipped {
-        eprintln!("note: {}: {}", visible_name(&entry.path), entry.reason);
+        eprintln!("note: {}: {}", visible_name(&entry.path), visible_name(&entry.reason));
     }
 }
 

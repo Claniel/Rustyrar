@@ -2,7 +2,8 @@
 
 use std::fs;
 use std::io::Write;
-use std::path::PathBuf;
+use std::os::unix::fs::MetadataExt;
+use std::path::{Path, PathBuf};
 use std::process::Command;
 use std::thread::sleep;
 use std::time::Duration;
@@ -50,26 +51,38 @@ impl Disk {
         }
         Some(Self { mount, _tmp: tmp })
     }
+
+    /// Whether the folder is on another disk than the one around it.
+    fn is_mounted(&self) -> bool {
+        let device = |path: &Path| fs::metadata(path).map(|meta| meta.dev()).ok();
+        device(&self.mount) != device(self._tmp.path())
+    }
 }
 
 impl Drop for Disk {
     fn drop(&mut self) {
-        let detach = || {
+        let mut error = String::new();
+        let mut detach = || {
             let mut command = Command::new("hdiutil");
-            command
-                .args(["detach", "-quiet", "-force"])
-                .arg(&self.mount);
-            command.status().is_ok_and(|status| status.success())
+            command.args(["detach", "-force"]).arg(&self.mount);
+            match command.output() {
+                Ok(output) if output.status.success() => return true,
+                Ok(output) => error = String::from_utf8_lossy(&output.stderr).trim().to_owned(),
+                Err(e) => error = e.to_string(),
+            }
+            // It can report an error, such as a timeout, and still detach the image.
+            !self.is_mounted()
         };
-        // On a busy Mac, the system can still use a new disk for a moment.
-        let detached = (0..10).any(|attempt| {
+        // On a busy Mac, the system can still use a new disk for a while.
+        let detached = (0..60).any(|attempt| {
             if attempt > 0 {
                 sleep(Duration::from_secs(1));
             }
             detach()
         });
         if !detached {
-            let message = format!("a test image is still mounted at {}", self.mount.display());
+            let mount = self.mount.display();
+            let message = format!("a test image is still mounted at {mount}: {error}");
             // A second panic would abort without the first one's message.
             assert!(std::thread::panicking(), "{message}");
             eprintln!("{message}");

@@ -1,3 +1,4 @@
+use std::collections::HashSet;
 use std::path::{Path, PathBuf};
 
 use crate::detect::{archive_folder_stem, detect_format, detect_format_with};
@@ -166,7 +167,7 @@ pub fn extract_archive_checked(
     may_replace: Option<ReplaceCheck<'_>>,
 ) -> Result<OperationSummary, RustyRarError> {
     let path = opts.archive_path.as_path();
-    let format = detect_format(path)?;
+    let format = cancelled_or(detect_format_with(path, cancel), cancel)?;
     let volumes = resolve_volume_set(path)?;
     let dest_dir = resolve_extract_destination(path, &opts.target);
     let ex = Extractor::new(&dest_dir, opts.overwrite, on_conflict, tracker, cancel)?
@@ -198,7 +199,7 @@ pub fn extract_entry_to(
     tracker: &ProgressTracker,
     cancel: &CancelToken,
 ) -> Result<ExtractedEntry, RustyRarError> {
-    let format = detect_format(archive)?;
+    let format = cancelled_or(detect_format_with(archive, cancel), cancel)?;
     let name = normalize_archive_entry_path(entry)?;
     let is_one_file = matches!(
         format,
@@ -392,6 +393,15 @@ pub fn add_entries_to_archive(
         return Err(RustyRarError::UnsupportedFormat(
             "cannot add entries to a split (multi-volume) archive".to_owned(),
         ));
+    }
+
+    // Only the last one would be unpacked.
+    let mut names = HashSet::new();
+    if let Some(twice) = listing.entries.iter().find(|e| !e.is_dir && !names.insert(&e.path)) {
+        return Err(RustyRarError::InvalidInput(format!(
+            "cannot add entries to this archive: it has several files with the name '{}'",
+            twice.path
+        )));
     }
 
     let link = match format {
