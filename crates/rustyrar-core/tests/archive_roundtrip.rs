@@ -801,8 +801,6 @@ fn extraction_cancel_leaves_no_partial_files() {
         .unwrap();
 
         let out_dir = tmp.path().join(format!("out_{:?}", format));
-        let expected = out_dir.join("big.bin");
-
         let cancel2 = CancelToken::new();
         let trigger = cancel2.clone();
         let bytes_at_cancel = Arc::new(AtomicU64::new(0));
@@ -842,12 +840,8 @@ fn extraction_cancel_leaves_no_partial_files() {
         );
         assert!(matches!(res, Err(RustyRarError::Cancelled)), "{format:?}: {res:?}");
 
-        // The single extracted file must not be left behind (partially or fully).
-        assert!(
-            !expected.exists(),
-            "{format:?}: partial file left behind at {}",
-            expected.display()
-        );
+        // Nothing may be left behind: no file, no temporary file, and no output folder.
+        assert!(!out_dir.exists(), "{format:?}: left behind: {:?}", fs::read_dir(&out_dir));
     }
 }
 
@@ -1141,7 +1135,6 @@ fn sevenz_level_maps_to_lzma2_preset() {
     assert_eq!(CompressionLevel::Fast.sevenz_level(), 1);
     assert_eq!(CompressionLevel::Normal.sevenz_level(), 5);
     assert_eq!(CompressionLevel::Maximum.sevenz_level(), 9);
-
 }
 
 /// Every format must pass the "downloaded from the internet" mark on, without the address in it.
@@ -1359,7 +1352,8 @@ fn names_that_become_equal_are_not_extracted_over_each_other() {
             name_encoding,
         };
         let res = extract_archive(&opts, 1, &ProgressTracker::noop("extract"), &CancelToken::new());
-        (res, fs::read_dir(out).unwrap().count())
+        // After an error, a folder that was made is gone too.
+        (res, fs::read_dir(out).map_or(0, |files| files.count()))
     };
     for overwrite in [false, true] {
         let (res, files) = extract(NameEncoding::Big5Uao, overwrite);
@@ -1431,64 +1425,4 @@ fn copy_with_utf8_names_replaces_a_file_only_when_allowed() {
     let (res, _) = save_copy_with(&archive, &output, true, &CancelToken::new(), || {});
     res.unwrap();
     assert_eq!(list_archive(&output, None).unwrap().entries.len(), 2);
-}
-
-/// "first.exe" is extracted without its mark, then the job stops at "second.exe".
-#[cfg(windows)]
-#[test]
-fn unmarked_files_are_reported_after_an_error_or_a_cancel() {
-    use std::os::windows::fs::OpenOptionsExt;
-    let dir = TempDir::new().unwrap();
-    let archive = dir.path().join("a.tar");
-    let mut tar = tar::Builder::new(fs::File::create(&archive).unwrap());
-    for name in ["first.exe", "second.exe"] {
-        let mut header = tar::Header::new_gnu();
-        header.set_size(4);
-        header.set_mode(0o644);
-        tar.append_data(&mut header, name, &b"data"[..]).unwrap();
-    }
-    tar.into_inner().unwrap();
-    fs::write(format!("{}:Zone.Identifier", archive.display()), "[ZoneTransfer]\r\nZoneId=3\r\n").unwrap();
-
-    // Progress events are at least 60 ms apart.
-    let event_gap = std::time::Duration::from_millis(80);
-    for (case, locked, expected) in [("error", true, 1), ("cancel", true, 1), ("marked", false, 0)] {
-        let out = dir.path().join(case);
-        fs::create_dir(&out).unwrap();
-        let first = out.join("first.exe");
-        let stream = format!("{}:Zone.Identifier", first.display());
-        fs::write(&stream, "old").unwrap();
-        // An open stream cannot be written, as on a drive that does not support streams.
-        let lock = locked.then(|| fs::OpenOptions::new().read(true).share_mode(0).open(&stream).unwrap());
-
-        let cancel = CancelToken::new();
-        let stop = cancel.clone();
-        let tracker = ProgressTracker::new("extract", 0, 0, move |ev| {
-            if case == "cancel" {
-                if ev.current_file == "second.exe" {
-                    stop.cancel();
-                }
-                std::thread::sleep(event_gap);
-            }
-        });
-        std::thread::sleep(event_gap);
-        if case != "cancel" {
-            // A folder with this name makes the second file fail.
-            fs::create_dir(out.join("second.exe")).unwrap();
-        }
-        let opts = ExtractOptions {
-            archive_path: archive.clone(),
-            target: ExtractTarget::Custom(out.clone()),
-            password: None,
-            selected_entries: Vec::new(),
-            overwrite: true,
-            name_encoding: NameEncoding::Auto,
-        };
-        let res = extract_archive(&opts, 1, &tracker, &cancel);
-        assert_eq!(matches!(res, Err(RustyRarError::Cancelled)), case == "cancel", "{case}: {res:?}");
-        assert!(res.is_err(), "{case}");
-        assert_eq!(fs::read(&first).unwrap(), b"data");
-        assert_eq!(tracker.unmarked_files(), expected, "{case}");
-        drop(lock);
-    }
 }

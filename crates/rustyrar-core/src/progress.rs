@@ -1,5 +1,5 @@
 use serde::{Deserialize, Serialize};
-use std::io::{self, Read, Seek, SeekFrom, Write};
+use std::io::{self, Read, Write};
 use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::time::{Duration, Instant};
@@ -69,6 +69,15 @@ impl CancelToken {
     }
 }
 
+/// Work during which the numbers of the progress stand still.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum ProgressPhase {
+    /// Before an extraction, encrypted content is read to be sure of the password. If the archive
+    /// is one huge file, that takes about as long as the extraction itself.
+    CheckingPassword,
+}
+
 /// Live progress snapshot emitted to CLI or Desktop UI.
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
@@ -84,6 +93,9 @@ pub struct ProgressEvent {
     pub speed_mb_s: f64,
     pub percent: f64,
     pub paused: bool,
+    /// `None` during the main part of the work, and then left out when serialized.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub phase: Option<ProgressPhase>,
 }
 
 /// Between two events there is at least this much time, unless one is important. It is counted from
@@ -98,14 +110,16 @@ pub struct ProgressTracker {
     files_total: AtomicU64,
     bytes_done: AtomicU64,
     bytes_total: AtomicU64,
-    /// How much of the input is really compressed, and its size, for an encoder that takes data long
-    /// before it is done with it; 0 for the others.
+    /// How much of the archive was read, and its size. Used for formats that do not say how much
+    /// data they hold, and for solid RAR archives, where entries that are not wanted have to be
+    /// unpacked too; 0 for the others.
     archive_read: AtomicU64,
     archive_size: AtomicU64,
     last_emit_ms: AtomicU64,
     /// Start of the speed window: the time and the bytes done at that time.
     speed_window: std::sync::Mutex<(Instant, u64)>,
     paused: AtomicBool,
+    phase: std::sync::Mutex<Option<ProgressPhase>>,
     unmarked_files: AtomicU64,
     current_file: std::sync::Mutex<String>,
     callback: Arc<dyn Fn(ProgressEvent) + Send + Sync>,
@@ -130,6 +144,7 @@ impl ProgressTracker {
             last_emit_ms: AtomicU64::new(0),
             speed_window: std::sync::Mutex::new((Instant::now(), 0)),
             paused: AtomicBool::new(false),
+            phase: std::sync::Mutex::new(None),
             unmarked_files: AtomicU64::new(0),
             current_file: std::sync::Mutex::new(String::new()),
             callback: Arc::new(callback),
@@ -141,8 +156,9 @@ impl ProgressTracker {
         self.maybe_emit(true);
     }
 
-    /// Extracted files that could not get the Mark of the Web of the archive. It is also set when the
-    /// extraction fails or is cancelled, because files that were already extracted can remain.
+    /// Extracted files that could not get the "downloaded from the internet" mark of the archive. It is
+    /// also set when the extraction fails or is cancelled, because files that have replaced older ones
+    /// remain.
     pub fn unmarked_files(&self) -> u64 {
         self.unmarked_files.load(Ordering::Relaxed)
     }
@@ -160,7 +176,7 @@ impl ProgressTracker {
         self.bytes_total.store(bytes_total, Ordering::Relaxed);
     }
 
-    /// Measure the progress by this position, and not by the bytes that were read.
+    /// Measure the progress by the position in the archive.
     pub(crate) fn set_archive_position(&self, read: u64, size: u64) {
         self.archive_read.store(read, Ordering::Relaxed);
         self.archive_size.store(size, Ordering::Relaxed);
@@ -169,6 +185,17 @@ impl ProgressTracker {
 
     pub(crate) fn bytes_done(&self) -> u64 {
         self.bytes_done.load(Ordering::Relaxed)
+    }
+
+    /// Show a phase until the result is dropped.
+    pub(crate) fn enter_phase(&self, phase: ProgressPhase) -> PhaseGuard<'_> {
+        self.set_phase(Some(phase));
+        self.maybe_emit(true);
+        PhaseGuard(self)
+    }
+
+    fn set_phase(&self, phase: Option<ProgressPhase>) {
+        *self.phase.lock().unwrap_or_else(|e| e.into_inner()) = phase;
     }
 
     pub fn set_current_file(&self, name: impl Into<String>) {
@@ -253,6 +280,7 @@ impl ProgressTracker {
             speed_mb_s,
             percent,
             paused,
+            phase: *self.phase.lock().unwrap_or_else(|e| e.into_inner()),
         }
     }
 
@@ -276,6 +304,16 @@ impl ProgressTracker {
             }
         }
         (self.callback)(self.snapshot());
+    }
+}
+
+/// Ends a phase. The next event shows that.
+pub(crate) struct PhaseGuard<'a>(&'a ProgressTracker);
+
+impl Drop for PhaseGuard<'_> {
+    fn drop(&mut self) {
+        // Without an event, as this can be during a panic, and the callback could panic too.
+        self.0.set_phase(None);
     }
 }
 
@@ -306,33 +344,6 @@ impl<R: Read> Read for TrackedReader<'_, R> {
             self.tracker.inc_bytes(n as u64);
         }
         Ok(n)
-    }
-}
-
-/// Reader wrapper that only aborts on cancellation, for data that is not counted as progress.
-pub struct CancelReader<'a, R> {
-    inner: R,
-    cancel: &'a CancelToken,
-}
-
-impl<'a, R> CancelReader<'a, R> {
-    pub fn new(inner: R, cancel: &'a CancelToken) -> Self {
-        Self { inner, cancel }
-    }
-}
-
-impl<R: Read> Read for CancelReader<'_, R> {
-    fn read(&mut self, buf: &mut [u8]) -> io::Result<usize> {
-        self.cancel
-            .wait_if_paused()
-            .map_err(|_| cancelled_io_error())?;
-        self.inner.read(buf)
-    }
-}
-
-impl<R: Seek> Seek for CancelReader<'_, R> {
-    fn seek(&mut self, pos: SeekFrom) -> io::Result<u64> {
-        self.inner.seek(pos)
     }
 }
 

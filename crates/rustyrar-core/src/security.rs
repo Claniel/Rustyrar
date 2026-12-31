@@ -1,20 +1,15 @@
 use std::borrow::Cow;
-use std::fs;
-use std::path::{Component, Path, PathBuf};
+use std::path::{Component, Path};
 
 use crate::RustyRarError;
 
-/// Sanitize an untrusted archive entry path and resolve it safely inside `dest_root`.
+/// Check an untrusted archive entry path and return it as a clean path below the destination.
 ///
-/// Enforces strict Zip-Slip protection:
-/// - Rejects NUL bytes, drive prefixes (`C:\`), UNC prefixes (`\\host\share`), root `/`, and `..`.
-/// - Normalizes Windows and POSIX separators (`\` -> `/`).
-/// - Rejects Windows reserved device names (`CON`, `NUL`, `COM1`, etc.).
-/// - On Windows, rejects `:`. There `a.exe:Zone.Identifier` is not a file but a stream of `a.exe`,
-///   and writing it would replace the Mark of the Web of that file.
-/// - Ensures every existing parent directory along the resolved path does not escape
-///   `dest_root` via symlinks/junctions.
-pub fn sanitize_extract_path(dest_root: &Path, raw_entry_path: &str) -> Result<PathBuf, RustyRarError> {
+/// Zip-Slip protection, together with `Extractor`, which looks for links on the disk: the
+/// rules of `normalize_archive_entry_path` hold, and the path must not be empty.
+///
+/// Names of Windows devices are not unsafe: `Extractor` skips them where they are not files.
+pub(crate) fn clean_entry_path(raw_entry_path: &str) -> Result<String, RustyRarError> {
     let rel = normalize_archive_entry_path(raw_entry_path)?;
     if rel.is_empty() {
         return Err(RustyRarError::UnsafePath {
@@ -22,31 +17,19 @@ pub fn sanitize_extract_path(dest_root: &Path, raw_entry_path: &str) -> Result<P
             reason: "empty entry path".to_owned(),
         });
     }
-
-    let mut out = dest_root.to_path_buf();
-    for segment in rel.split('/') {
-        if cfg!(windows) && segment.contains(':') {
-            return Err(RustyRarError::UnsafePath {
-                entry: raw_entry_path.to_owned(),
-                reason: "':' in a file name is forbidden on Windows".to_owned(),
-            });
-        }
-        if is_windows_reserved_name(segment) {
-            return Err(RustyRarError::UnsafePath {
-                entry: raw_entry_path.to_owned(),
-                reason: format!("reserved Windows device name '{segment}'"),
-            });
-        }
-        out.push(segment);
-    }
-
-    verify_contained_path(dest_root, &out, raw_entry_path)?;
-    Ok(out)
+    Ok(rel)
 }
 
 /// Normalize an archive entry path into clean forward-slash relative segments.
-/// Rejects path traversal (`..`), absolute paths, drive letters, and NUL bytes.
+/// Rejects path traversal (`..`), absolute paths, drive letters (on Windows any `:`), and NUL bytes.
+///
+/// Listing, testing, preview and extraction all use this, so they agree on what is unsafe.
 pub fn normalize_archive_entry_path(raw: &str) -> Result<String, RustyRarError> {
+    normalize_for(raw, cfg!(windows))
+}
+
+/// `windows` is a parameter so that the Windows rule can be tested on every system.
+fn normalize_for(raw: &str, windows: bool) -> Result<String, RustyRarError> {
     if raw.contains('\0') {
         return Err(RustyRarError::UnsafePath {
             entry: raw.to_owned(),
@@ -114,100 +97,18 @@ pub fn normalize_archive_entry_path(raw: &str) -> Result<String, RustyRarError> 
                 reason: "parent directory traversal ('..') is forbidden".to_owned(),
             });
         }
-    }
-
-    Ok(clean_parts.join("/"))
-}
-
-/// Verify that `target` does not escape `dest_root` through an existing symlink/junction.
-///
-/// The caller already rejects `..`, drive letters and absolute paths, so only a link
-/// inside `dest_root` can lead out. A link check on each path part is cheap; a full path
-/// resolution is not, so it runs only when a link is really found. This keeps a many-file
-/// extraction fast.
-pub fn verify_contained_path(
-    dest_root: &Path,
-    target: &Path,
-    raw_entry_path: &str,
-) -> Result<(), RustyRarError> {
-    fs::create_dir_all(dest_root)?;
-
-    #[cfg(windows)]
-    use std::os::windows::fs::MetadataExt;
-
-    // A reparse point (symlink or junction) anywhere on the path can redirect
-    // outside dest_root, so treat both like a link. This keeps the fast path for
-    // normal files while closing the junction escape on Windows.
-    fn is_reparse_point(meta: &fs::Metadata) -> bool {
-        #[cfg(windows)]
-        {
-            const FILE_ATTRIBUTE_REPARSE_POINT: u32 = 0x400;
-            meta.file_type().is_symlink()
-                || (meta.file_attributes() & FILE_ATTRIBUTE_REPARSE_POINT) != 0
-        }
-        #[cfg(not(windows))]
-        {
-            meta.file_type().is_symlink()
-        }
-    }
-
-    let root_is_link = fs::symlink_metadata(dest_root)
-        .map(|m| is_reparse_point(&m))
-        .unwrap_or(false);
-    let mut link_on_path = root_is_link;
-
-    let mut probe = dest_root.to_path_buf();
-    if let Ok(rest) = target.strip_prefix(dest_root) {
-        for part in rest.components() {
-            probe.push(part);
-            match fs::symlink_metadata(&probe) {
-                Ok(meta) => {
-                    if is_reparse_point(&meta) {
-                        link_on_path = true;
-                        break;
-                    }
-                }
-                // Not created yet, so nothing below it can be a link.
-                Err(_) => break,
-            }
-        }
-    }
-
-    // A link is on the path: resolve both sides once and compare them.
-    if link_on_path {
-        let canon_root = fs::canonicalize(dest_root)?;
-        let mut probe = target.to_path_buf();
-        while !probe.exists() {
-            if !probe.pop() {
-                break;
-            }
-        }
-        if probe.exists() {
-            let canon_existing = fs::canonicalize(&probe)?;
-            if !canon_existing.starts_with(&canon_root) {
-                return Err(RustyRarError::UnsafePath {
-                    entry: raw_entry_path.to_owned(),
-                    reason: format!(
-                        "resolved ancestor '{}' escapes target root '{}'",
-                        canon_existing.display(),
-                        canon_root.display()
-                    ),
-                });
-            }
-        }
-    }
-
-    // Also forbid overwriting an existing symlink at the exact destination path.
-    if let Ok(meta) = fs::symlink_metadata(target) {
-        if meta.file_type().is_symlink() {
+        // Joining a part like `C:evil.txt` replaces the whole path on Windows, wherever it is in
+        // the name. `file.txt:stream` would write to an alternate data stream, and
+        // `a.exe:Zone.Identifier` replace the Mark of the Web of `a.exe`.
+        if windows && raw_seg.contains(':') {
             return Err(RustyRarError::UnsafePath {
-                entry: raw_entry_path.to_owned(),
-                reason: "destination path is a symbolic link".to_owned(),
+                entry: raw.to_owned(),
+                reason: format!("':' in '{raw_seg}' is forbidden on Windows"),
             });
         }
     }
 
-    Ok(())
+    Ok(clean_parts.join("/"))
 }
 
 /// Marks that change the direction of the text after them (embeddings, overrides and isolates).
@@ -239,34 +140,18 @@ pub fn visible_name(name: &str) -> Cow<'_, str> {
     Cow::Owned(out)
 }
 
-fn is_windows_reserved_name(segment: &str) -> bool {
-    let stem = segment.split('.').next().unwrap_or(segment);
+/// Whether Windows keeps this name for a device, whatever comes after a `.`.
+pub(crate) fn is_windows_reserved_name(segment: &str) -> bool {
+    // Windows ignores spaces at the end.
+    let stem = segment.split('.').next().unwrap_or(segment).trim_end_matches(' ');
     let upper = stem.to_ascii_uppercase();
-    matches!(
-        upper.as_str(),
-        "CON"
-            | "PRN"
-            | "AUX"
-            | "NUL"
-            | "COM1"
-            | "COM2"
-            | "COM3"
-            | "COM4"
-            | "COM5"
-            | "COM6"
-            | "COM7"
-            | "COM8"
-            | "COM9"
-            | "LPT1"
-            | "LPT2"
-            | "LPT3"
-            | "LPT4"
-            | "LPT5"
-            | "LPT6"
-            | "LPT7"
-            | "LPT8"
-            | "LPT9"
-    )
+    if matches!(upper.as_str(), "CON" | "PRN" | "AUX" | "NUL" | "CONIN$" | "CONOUT$") {
+        return true;
+    }
+    let number = upper.strip_prefix("COM").or_else(|| upper.strip_prefix("LPT"));
+    let mut number = number.unwrap_or_default().chars();
+    // Windows takes these small digits for the others.
+    matches!((number.next(), number.next()), (Some('1'..='9' | '¹' | '²' | '³'), None))
 }
 
 #[cfg(test)]
@@ -283,11 +168,9 @@ mod tests {
             assert_eq!(visible_name(plain), plain);
         }
     }
-    use tempfile::TempDir;
 
     #[test]
     fn rejects_zip_slip_variants() {
-        let dir = TempDir::new().unwrap();
         let bad_cases = [
             "../evil.txt",
             "a/../../evil.txt",
@@ -296,32 +179,40 @@ mod tests {
             "C:\\Users\\victim\\bad.txt",
             "D:relative_drive.txt",
             "//server/share/file.txt",
-            "dir/CON.txt",
-            "nul",
             "foo\0bar.txt",
         ];
         for bad in bad_cases {
-            let res = sanitize_extract_path(dir.path(), bad);
+            let res = clean_entry_path(bad);
             assert!(res.is_err(), "expected Zip-Slip rejection for '{bad}'");
         }
     }
 
+    /// On Windows, `C:evil.txt` anywhere in a name replaces the whole path when it is joined.
     #[test]
-    fn a_colon_is_only_rejected_where_it_names_a_stream() {
-        let dir = TempDir::new().unwrap();
-        for name in ["a.exe:Zone.Identifier", "docs/a.exe::$DATA", "docs:x/a.txt"] {
-            assert_eq!(sanitize_extract_path(dir.path(), name).is_err(), cfg!(windows), "{name}");
+    fn colon_in_any_segment_is_unsafe_on_windows_only() {
+        for name in ["ab:c", "a/C:evil.txt", "./C:/evil.txt", "a\\C:evil.txt", "a/file.txt:stream", "a.exe:Zone.Identifier", "docs/a.exe::$DATA"] {
+            let res = normalize_for(name, true);
+            assert!(matches!(res, Err(RustyRarError::UnsafePath { .. })), "'{name}' on Windows");
+            assert!(normalize_for(name, false).is_ok(), "'{name}' elsewhere");
+        }
+        assert_eq!(normalize_for("a/plain.txt", true).unwrap(), "a/plain.txt");
+    }
+
+    #[test]
+    fn names_of_windows_devices_are_known_but_not_unsafe() {
+        for name in ["CON", "nul.txt", "aux.c", "Prn.tar.gz", "com1", "LPT9.x", "COM²", "nul .x", "conin$"] {
+            assert!(is_windows_reserved_name(name), "{name}");
+            assert_eq!(clean_entry_path(&format!("d/{name}")).unwrap(), format!("d/{name}"));
+        }
+        for name in ["console", "com", "com0", "com10", "lpt", "a.con", "auxiliary", "nul-", "", "²"] {
+            assert!(!is_windows_reserved_name(name), "{name}");
         }
     }
 
     #[test]
     fn accepts_safe_nested_paths() {
-        let dir = TempDir::new().unwrap();
-        let ok = sanitize_extract_path(dir.path(), "./crates/core/src/lib.rs").unwrap();
-        assert!(ok.starts_with(dir.path()));
-        assert!(ok.ends_with(Path::new("crates").join("core").join("src").join("lib.rs")));
-
-        let win_sep = sanitize_extract_path(dir.path(), "docs\\readme.md").unwrap();
-        assert!(win_sep.ends_with(Path::new("docs").join("readme.md")));
+        let clean = |raw| clean_entry_path(raw).unwrap();
+        assert_eq!(clean("./crates/core/src/lib.rs"), "crates/core/src/lib.rs");
+        assert_eq!(clean("docs\\readme.md"), "docs/readme.md");
     }
 }
