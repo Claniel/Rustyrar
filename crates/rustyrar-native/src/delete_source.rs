@@ -399,7 +399,8 @@ mod tests {
         let change = |change: &dyn Fn(&Fixture), path: &str, reason: &str| {
             let fx = Fixture::new(&["src/a.txt", "src/sub/b.txt"]);
             let (sources, sum) = fx.pack(|| change(&fx));
-            let expected = format!("{}: {reason}", fx.path("src").join(path).display());
+            let expected_path = path.split(['/', '\\']).fold(fx.path("src"), |p, part| p.join(part));
+            let expected = format!("{}: {reason}", expected_path.display());
             assert_eq!(reasons(&sources, &sum), [expected]);
         };
         change(&|fx| fx.write("src/sub/new.txt", "new"), "sub/new.txt", "was added meanwhile");
