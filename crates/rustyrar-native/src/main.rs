@@ -81,6 +81,46 @@ fn drag_temp_dir() -> PathBuf {
         .join(std::process::id().to_string())
 }
 
+#[cfg(windows)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum DragOutAction {
+    Wait,
+    StartDrag,
+    CopyToClipboard,
+}
+
+#[cfg(windows)]
+fn next_drag_out_action(busy: bool, button_down: bool) -> DragOutAction {
+    if busy {
+        DragOutAction::Wait
+    } else if button_down {
+        DragOutAction::StartDrag
+    } else {
+        DragOutAction::CopyToClipboard
+    }
+}
+
+fn is_own_drag_drop(path: &std::path::Path, drag_temp_root: &std::path::Path, drag_out_active: bool) -> bool {
+    if drag_out_active {
+        return true;
+    }
+    #[cfg(windows)]
+    {
+        let norm = |p: &std::path::Path| {
+            p.components()
+                .map(|c| c.as_os_str().to_string_lossy().to_ascii_lowercase())
+                .collect::<Vec<_>>()
+        };
+        let root = norm(drag_temp_root);
+        let candidate = norm(path);
+        candidate.len() >= root.len() && candidate[..root.len()] == root
+    }
+    #[cfg(not(windows))]
+    {
+        path.starts_with(drag_temp_root)
+    }
+}
+
 /// Removes the temp folders of earlier runs, so the temp folder stays small.
 /// The folders of this run are kept.
 fn cleanup_old_open_dirs() {
@@ -1613,32 +1653,33 @@ impl RustyRarApp {
             let s = self.shared.lock().unwrap();
             (s.busy, s.drag_out_files.clone(), s.status.clone())
         };
-        if busy {
+        let holding = drag_out::primary_button_down();
+        let next = next_drag_out_action(busy, holding);
+        if next == DragOutAction::Wait {
             ctx.request_repaint();
             return;
         }
-        let holding = ctx.input(|i| i.pointer.primary_down());
-        let inside = ctx.input(|i| i.pointer.interact_pos().is_some());
-        // Wait until the pointer leaves the window before starting the drag.
-        // Starting it inside would drop the files back into this app.
-        if holding && inside {
-            ctx.request_repaint();
-            return;
-        }
-        self.drag_out_active = false;
         let Some(files) = files else {
+            self.drag_out_active = false;
             // The extraction failed. Its error is already in the status line.
             self.toast = Some(status);
             return;
         };
-        let result = if holding {
-            drag_out::do_drag(&files)
-        } else {
-            drag_out::copy_files(&files).map(|_| false)
+        // Start OLE drag immediately while the primary button is still held.
+        // Waiting for `interact_pos().is_none()` kept DoDragDrop from ever
+        // starting because egui retains interact_pos while the button is down.
+        // Drops back into this window from our drag temp folder are ignored.
+        let result = match next {
+            DragOutAction::StartDrag => drag_out::do_drag(&files),
+            DragOutAction::CopyToClipboard => drag_out::copy_files(&files).map(|_| false),
+            DragOutAction::Wait => unreachable!(),
         };
+        self.drag_out_active = false;
         match result {
             Ok(true) => self.toast = Some("Drag finished. Check the folder you dropped into.".to_owned()),
-            Ok(false) if holding => self.toast = Some("Drag canceled: no drop target.".to_owned()),
+            Ok(false) if next == DragOutAction::StartDrag => {
+                self.toast = Some("Drag canceled: no drop target.".to_owned())
+            }
             Ok(false) => {
                 self.toast = Some("Files copied to the clipboard.".to_owned())
             }
@@ -3270,8 +3311,7 @@ impl RustyRarApp {
         });
         let drag_temp_root = std::env::temp_dir().join("RustyRAR").join("drag");
         if let Some(first) = dropped.first() {
-            let is_own_drag = first.starts_with(&drag_temp_root) || self.drag_out_active;
-            if !is_own_drag {
+            if !is_own_drag_drop(first, &drag_temp_root, self.drag_out_active) {
                 // Read the dropped archive in a background thread, then extract it into its
                 // own folder. The window keeps drawing and the progress box shows the work.
                 self.open_archive_with(first.clone(), true);
@@ -5462,5 +5502,48 @@ mod zip_bomb_tests {
     #[test]
     fn zero_archive_size_does_not_panic() {
         assert_eq!(zip_bomb_ratio(&listing(0, 100 * 1024 * 1024)), Some(100 * 1024 * 1024));
+    }
+}
+
+#[cfg(test)]
+mod drag_out_state_tests {
+    use super::is_own_drag_drop;
+    use std::path::Path;
+
+    #[cfg(windows)]
+    #[test]
+    fn next_action_waits_while_busy() {
+        use super::{next_drag_out_action, DragOutAction};
+        assert_eq!(next_drag_out_action(true, true), DragOutAction::Wait);
+        assert_eq!(next_drag_out_action(true, false), DragOutAction::Wait);
+    }
+
+    #[cfg(windows)]
+    #[test]
+    fn next_action_starts_drag_when_ready_and_button_held() {
+        use super::{next_drag_out_action, DragOutAction};
+        assert_eq!(next_drag_out_action(false, true), DragOutAction::StartDrag);
+    }
+
+    #[cfg(windows)]
+    #[test]
+    fn next_action_copies_to_clipboard_when_button_released() {
+        use super::{next_drag_out_action, DragOutAction};
+        assert_eq!(next_drag_out_action(false, false), DragOutAction::CopyToClipboard);
+    }
+
+    #[test]
+    fn own_drag_drop_ignores_active_drag_and_temp_paths() {
+        let root = Path::new(r"C:\Temp\RustyRAR\drag");
+        let inside = Path::new(r"C:\Temp\RustyRAR\drag\1234\file.zip");
+        let outside = Path::new(r"C:\Users\alice\Downloads\archive.zip");
+        assert!(is_own_drag_drop(inside, root, false));
+        assert!(is_own_drag_drop(outside, root, true));
+        assert!(!is_own_drag_drop(outside, root, false));
+        #[cfg(windows)]
+        {
+            let diff_case = Path::new(r"c:\temp\rustyrar\drag\1234\file.zip");
+            assert!(is_own_drag_drop(diff_case, root, false));
+        }
     }
 }
