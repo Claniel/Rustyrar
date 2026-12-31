@@ -7,6 +7,8 @@ use rustyrar_core::{
 };
 use std::fs;
 use std::io::Write;
+use std::sync::Arc;
+use std::sync::atomic::{AtomicU64, Ordering};
 use tempfile::TempDir;
 
 fn seed_sample_tree(root: &std::path::Path) -> Vec<std::path::PathBuf> {
@@ -751,7 +753,8 @@ fn new_archive_is_created_through_a_dangling_symlink() {
 fn extraction_cancel_leaves_no_partial_files() {
     let tmp = TempDir::new().unwrap();
     let input = tmp.path().join("big.bin");
-    fs::write(&input, vec![7u8; 64 * 1024 * 1024]).unwrap();
+    let size = 64 * 1024 * 1024u64;
+    fs::write(&input, vec![7u8; size as usize]).unwrap();
 
     for format in [
         ArchiveFormat::Zip,
@@ -784,11 +787,21 @@ fn extraction_cancel_leaves_no_partial_files() {
 
         let cancel2 = CancelToken::new();
         let trigger = cancel2.clone();
+        let bytes_at_cancel = Arc::new(AtomicU64::new(0));
+        let fired = bytes_at_cancel.clone();
+        // Progress is reported at most every 60 ms. Sleeping longer than that before the start,
+        // and again in the callback before any byte is written, makes the first write report
+        // progress however fast the machine is.
+        let gap = std::time::Duration::from_millis(80);
         let tracker = ProgressTracker::new("extract", 0, 0, move |ev| {
-            if ev.bytes_done >= 1024 * 1024 {
+            if ev.bytes_done == 0 {
+                std::thread::sleep(gap);
+            } else if ev.files_done == 0 {
+                fired.store(ev.bytes_done, Ordering::SeqCst);
                 trigger.cancel();
             }
         });
+        std::thread::sleep(gap);
 
         let res = extract_archive(
             &ExtractOptions {
@@ -804,6 +817,12 @@ fn extraction_cancel_leaves_no_partial_files() {
             &cancel2,
         );
 
+        // Without a cancel in the middle of the write, the checks below prove nothing.
+        let written = bytes_at_cancel.load(Ordering::SeqCst);
+        assert!(
+            written > 0 && written < size,
+            "{format:?}: cancel did not fire mid-write ({written} of {size} bytes)"
+        );
         assert!(matches!(res, Err(RustyRarError::Cancelled)), "{format:?}: {res:?}");
 
         // The single extracted file must not be left behind (partially or fully).

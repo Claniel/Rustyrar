@@ -1,0 +1,133 @@
+name: Tests
+
+# Runs for every push to a branch, and for pull requests from other repositories: the branches of
+# this one were tested when they were pushed.
+on:
+  push:
+    branches: ["**"]
+  pull_request:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+# A new push cancels the older run of its branch.
+concurrency:
+  group: tests-${{ github.ref }}
+  cancel-in-progress: true
+
+# With this shell, a failure in front of a pipe counts too.
+defaults:
+  run:
+    shell: bash
+
+jobs:
+  rust-macos:
+    name: Engine and CLI (macOS)
+    if: github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name != github.repository
+    runs-on: macos-latest
+    timeout-minutes: 60
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v7
+        with:
+          persist-credentials: false
+
+      - name: Setup Rust toolchain
+        uses: dtolnay/rust-toolchain@stable
+
+      - name: Cache Cargo
+        uses: Swatinem/rust-cache@v2
+
+      - name: Test
+        run: cargo test --locked --no-fail-fast -p rustyrar-core -p rustyrar-cli
+
+  core:
+    name: Engine (${{ matrix.os }})
+    if: github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name != github.repository
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [windows-latest, ubuntu-latest]
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 60
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v7
+        with:
+          persist-credentials: false
+
+      - name: Setup Rust toolchain
+        uses: dtolnay/rust-toolchain@stable
+
+      - name: Cache Cargo
+        uses: Swatinem/rust-cache@v2
+
+      - name: Test
+        run: cargo test --locked --no-fail-fast -p rustyrar-core
+
+  # The apps for Windows and Linux use the engine too. release.yml builds them only for a release.
+  check:
+    name: Check all crates (${{ matrix.os }})
+    if: github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name != github.repository
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [macos-latest, windows-latest]
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 60
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v7
+        with:
+          persist-credentials: false
+
+      - name: Setup Rust toolchain
+        uses: dtolnay/rust-toolchain@stable
+
+      - name: Cache Cargo
+        uses: Swatinem/rust-cache@v2
+        with:
+          workspaces: |
+            . -> target
+            crates/rustyrar-native -> target
+
+      # The Tauri app needs the folder of its web pages, but not the pages.
+      - name: Check the workspace
+        run: |
+          mkdir -p desktop/dist
+          cargo check --locked --workspace
+
+      - name: Check rustyrar-native
+        run: cargo check --locked --manifest-path crates/rustyrar-native/Cargo.toml
+
+  desktop:
+    name: Web pages of the Tauri app
+    if: github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name != github.repository
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    defaults:
+      run:
+        shell: bash
+        working-directory: desktop
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v7
+        with:
+          persist-credentials: false
+
+      - name: Setup Node.js
+        uses: actions/setup-node@v6
+        with:
+          node-version: 22
+          cache: npm
+          cache-dependency-path: desktop/package-lock.json
+
+      - name: Install packages
+        run: npm ci
+
+      - name: Check types
+        run: npx tsc --noEmit
+
+      - name: Build
+        run: npm run build

@@ -17,6 +17,12 @@ use crate::volume::{MultiVolumeReader, VolumeKind, VolumeSet, resolve_volume_set
 use crate::zone_mark::ZoneMark;
 use crate::RustyRarError;
 
+// UnRAR calls functions of this library, but `unrar_sys` does not name it. A program that gets it from
+// nowhere else, such as the tests of this crate, could not be linked.
+#[cfg(windows)]
+#[link(name = "advapi32")]
+unsafe extern "system" {}
+
 /// Prepare a filesystem path that UnRAR's native C engine can open directly.
 ///
 /// - For single `.rar` or native multi-volume RAR sets (`.part1.rar`, `.part2.rar`, ... or `.rar` + `.r00`),
