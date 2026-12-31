@@ -462,6 +462,8 @@ static UK: &[(&str, &str)] = &[
     ("{} archive", "{} архів"),
     ("{} files in the archive already exist in the destination folder.", "Файли ({}) в архіві вже є в цільовій папці."),
 
+    ("Archive created, but only a part of the original files was deleted", "Архів створено, але видалено лише частину оригінальних файлів"),
+    ("Some files were left behind", "Деякі файли залишилися"),
 ];
 
 static PL: &[(&str, &str)] = &[
@@ -686,6 +688,8 @@ static PL: &[(&str, &str)] = &[
     ("{} archive", "Archiwum {}"),
     ("{} files in the archive already exist in the destination folder.", "{} plików z archiwum już istnieje w folderze docelowym."),
 
+    ("Archive created, but only a part of the original files was deleted", "Archiwum zostało utworzone, ale usunięto tylko część oryginalnych plików"),
+    ("Some files were left behind", "Niektóre pliki zostały na miejscu"),
 ];
 
 static FA: &[(&str, &str)] = &[
@@ -911,6 +915,8 @@ static FA: &[(&str, &str)] = &[
     ("{} archive", "آرشیو {}"),
     ("{} files in the archive already exist in the destination folder.", "{} فایل در آرشیو از قبل در پوشه مقصد وجود دارد."),
 
+    ("Archive created, but only a part of the original files was deleted", "آرشیو ایجاد شد، اما فقط بخشی از فایل‌های اصلی حذف شد"),
+    ("Some files were left behind", "برخی فایل‌ها باقی ماندند"),
 ];
 
 static ES: &[(&str, &str)] = &[
@@ -1136,6 +1142,8 @@ static ES: &[(&str, &str)] = &[
     ("{} archive", "Archivo de {}"),
     ("{} files in the archive already exist in the destination folder.", "{} archivos del archivo comprimido ya existen en la carpeta de destino."),
 
+    ("Archive created, but only a part of the original files was deleted", "Se ha creado el archivo, pero solo se ha eliminado una parte de los originales"),
+    ("Some files were left behind", "Algunos archivos se quedaron atrás"),
 ];
 
 static TR: &[(&str, &str)] = &[
@@ -1361,6 +1369,8 @@ static TR: &[(&str, &str)] = &[
     ("{} archive", "{} arşivi"),
     ("{} files in the archive already exist in the destination folder.", "Arşivdeki {} dosya hedef klasörde zaten var."),
 
+    ("Archive created, but only a part of the original files was deleted", "Arşiv oluşturuldu ancak özgün dosyaların yalnızca bir kısmı silindi"),
+    ("Some files were left behind", "Bazı dosyalar geride kaldı"),
 ];
 
 static DE: &[(&str, &str)] = &[
@@ -1586,6 +1596,8 @@ static DE: &[(&str, &str)] = &[
     ("{} archive", "{}-Archiv"),
     ("{} files in the archive already exist in the destination folder.", "{} Dateien im Archiv sind bereits im Zielordner vorhanden."),
 
+    ("Archive created, but only a part of the original files was deleted", "Archiv erstellt, aber nur ein Teil der Originale wurde gelöscht"),
+    ("Some files were left behind", "Einige Dateien wurden zurückgelassen"),
 ];
 
 static FR: &[(&str, &str)] = &[
@@ -1811,6 +1823,8 @@ static FR: &[(&str, &str)] = &[
     ("{} archive", "{} archive"),
     ("{} files in the archive already exist in the destination folder.", "{} fichiers de l’archive existent déjà dans le dossier de destination."),
 
+    ("Archive created, but only a part of the original files was deleted", "Archive créée, mais seule une partie des originaux a été supprimée"),
+    ("Some files were left behind", "Certains fichiers ont été laissés"),
 ];
 
 static PT: &[(&str, &str)] = &[
@@ -2036,6 +2050,8 @@ static PT: &[(&str, &str)] = &[
     ("{} archive", "{} arquivo"),
     ("{} files in the archive already exist in the destination folder.", "{} arquivos do pacote já existem na pasta de destino."),
 
+    ("Archive created, but only a part of the original files was deleted", "Arquivo criado, mas apenas uma parte dos originais foi excluída"),
+    ("Some files were left behind", "Alguns arquivos foram deixados para trás"),
 ];
 
 static RU: &[(&str, &str)] = &[
@@ -2261,6 +2277,8 @@ static RU: &[(&str, &str)] = &[
     ("{} archive", "Архив {}"),
     ("{} files in the archive already exist in the destination folder.", "{} файлов из архива уже есть в папке назначения."),
 
+    ("Archive created, but only a part of the original files was deleted", "Архив создан, но удалена только часть исходных файлов"),
+    ("Some files were left behind", "Некоторые файлы остались на месте"),
 ];
 
 static ZH_HANT: &[(&str, &str)] = &[
@@ -2486,6 +2504,8 @@ static ZH_HANT: &[(&str, &str)] = &[
     ("Save a copy with UTF-8 names", "另存檔名為 UTF-8 的複本"),
     ("Saving a copy with UTF-8 names...", "正在另存檔名為 UTF-8 的複本..."),
     ("Big5-UAO", "Big5（Unicode 補完計畫）"),
+    ("Archive created, but only a part of the original files was deleted", "已建立壓縮檔，但僅刪除了部分原始檔案"),
+    ("Some files were left behind", "部分檔案留在原處"),
 ];
 
 static ZH_HANS: &[(&str, &str)] = &[
@@ -2711,6 +2731,8 @@ static ZH_HANS: &[(&str, &str)] = &[
     ("Save a copy with UTF-8 names", "另存文件名为 UTF-8 的副本"),
     ("Saving a copy with UTF-8 names...", "正在另存文件名为 UTF-8 的副本..."),
     ("Big5-UAO", "Big5（Unicode 补完计划）"),
+    ("Archive created, but only a part of the original files was deleted", "已创建压缩包，但仅删除了部分原始文件"),
+    ("Some files were left behind", "部分文件留在原处"),
 ];
 
 static JA: &[(&str, &str)] = &[
@@ -2936,6 +2958,8 @@ static JA: &[(&str, &str)] = &[
     ("{} archive", "{}アーカイブ"),
     ("{} files in the archive already exist in the destination folder.", "アーカイブ内の{}個のファイルは、すでに宛先フォルダーに存在します。"),
 
+    ("Archive created, but only a part of the original files was deleted", "書庫を作成しましたが、元のファイルの一部だけが削除されました"),
+    ("Some files were left behind", "一部のファイルが残されました"),
 ];
 
 static ID: &[(&str, &str)] = &[
@@ -3160,6 +3184,8 @@ static ID: &[(&str, &str)] = &[
     ("{} archive", "Arsip {}"),
     ("{} files in the archive already exist in the destination folder.", "{} file dalam arsip sudah ada di folder tujuan."),
 
+    ("Archive created, but only a part of the original files was deleted", "Arsip dibuat, tetapi hanya sebagian berkas asli yang dihapus"),
+    ("Some files were left behind", "Beberapa berkas tertinggal"),
 ];
 
 #[cfg(test)]
